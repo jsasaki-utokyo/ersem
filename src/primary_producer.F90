@@ -127,7 +127,7 @@ contains
 ! !REVISION HISTORY:
 !
 ! !LOCAL VARIABLES:
-      real(rk) :: c0,EPS,iopABS,iopBBS
+      real(rk) :: c0,EPS,iopABS,iopBBS,rm
 !EOP
 !-----------------------------------------------------------------------
 !BOC
@@ -261,12 +261,17 @@ contains
 
       ! Register state variables (handled by type_ersem_pelagic_base)
       call self%initialize_ersem_base(sedimentation=.true.)
+      ! jsasaki 2026-12-01: Register zero background for sinking producers because the
+      ! runtime velocity adds the full sinking rate to the registered velocity.
+      rm = self%rm
+      if (rm > 0._rk) self%rm = 0._rk
       call self%add_constituent('c',1.e-4_rk,   c0)
       call self%add_constituent('n',1.26e-6_rk, c0*qnrpicX)
       call self%add_constituent('p',4.288e-8_rk,c0*qprpicX)
       call self%add_constituent('f',5.e-6_rk,   0.0_rk)  ! NB this does nothing if iron support is disabled.
       call self%add_constituent('chl',3.e-6_rk, c0*self%phim)
       if (self%use_Si) call self%add_constituent('s',1.e-6_rk,c0*self%qsc)
+      self%rm = rm  ! jsasaki 2026-12-01: Restore the rate for runtime sinking and deposition.
 
       ! Register links to external nutrient pools.
       call self%register_state_dependency(self%id_N1p,'N1p','mmol P/m^3','phosphate')

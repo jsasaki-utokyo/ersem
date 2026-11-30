@@ -6,6 +6,14 @@ it is switched, and what a configuration must set to use it. The newest entry is
 
 ---
 
+## 2026-12-01: primary_producer background sinking applied once (defect fix, changes results for producers with rm > 0)
+
+<!-- jsasaki 2026-12-01: record the doubled-velocity fix and its gate. -->
+
+`pelagic_base` registers each constituent with `vertical_movement = -rm/dt`, and `primary_producer.get_vertical_movement` added `rm` again (`_SET_VERTICAL_MOVEMENT_` is an add in this FABM). A producer with `rm > 0` sank at 2 x `rm` in the water while deposition at the bed used `rm` once. Registration of a producer with `rm > 0` now uses a zero background. `rm = 0` is bit identical (24 h box run); one-step face ledger 8.42392 m/d before and 4.21196 m/d after for `rm` 4.21196. **No switch: configurations with producer `rm > 0` change.** Re-tune `rm`. `pelagic_base` models (R4, R6, R8) were and are applied once. Record: TB-FVCOM `box-ersem/docs/sinking_fix_t26.md`, `docs/pitfalls.md`.
+
+---
+
 ## 2026-11-30: TB-FVCOM box-ersem water-column opal dissolution (T17)
 
 <!-- jsasaki 2026-11-30: record the opt-in opal kinetics and their test. -->
