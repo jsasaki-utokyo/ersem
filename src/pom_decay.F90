@@ -16,6 +16,10 @@
 ! The two rates are INDEPENDENT (not a fraction of a single rate):
 !   BROM reference: k_autolysis=0.15/d, k_oxidation=0.01/d
 !
+! jsasaki 2026-11-30: allow particulate opal to dissolve independently of organic decay.
+! By default Si follows both organic pathways. With si_separate, RPs dissolves into N5s
+! at its own Q10 rate, optionally limited by dissolved Si undersaturation.
+!
 ! B1's sRP pathway should be set to zero when using this module.
 !
 ! References:
@@ -32,6 +36,8 @@ module ersem_pom_decay
 
    use fabm_types
    use ersem_shared
+   ! jsasaki 2026-11-30: use the pure Q10 law for opal dissolution.
+   use benthos_shared_laws, only: th_q10
 
    implicit none
 
@@ -65,8 +71,13 @@ module ersem_pom_decay
       real(rk) :: q10, Tref, K_O2, ur_O2
       ! jsasaki 2026-11-05: switch so that the rates declared in 1/d act per day (FABM rates are per second unless dt is set)
       logical  :: rates_per_day
+      ! jsasaki 2026-11-30: separate opal kinetics and their optional flux diagnostic.
+      logical  :: si_separate, opal_coupled
+      real(rk) :: k_dis_si, q10_si, Tref_si, si_sat
+      type (type_diagnostic_variable_id) :: id_rate_si
    contains
       procedure :: initialize
+      procedure :: after_coupling
       procedure :: do
    end type
 
@@ -111,6 +122,24 @@ contains
          'apply k_autolysis and k_oxidation per day (true) instead of per second (false, former behaviour before 2026-11-05)', default=.true.)
       if (self%rates_per_day) self%dt = 86400._rk
       !<--- jsasaki 2026-11-05
+
+      ! jsasaki 2026-11-30: read opal parameters only for the independent dissolution law.
+      call self%get_parameter(self%si_separate, 'si_separate', '', &
+         'use independent opal dissolution kinetics', default=.false.)
+      if (self%si_separate) then
+         call self%get_parameter(self%k_dis_si, 'k_dis_si', '1/d', &
+            'opal dissolution rate at Tref_si', default=0.0_rk, minimum=0.0_rk)
+         call self%get_parameter(self%q10_si, 'q10_si', '-', &
+            'opal dissolution Q10', default=2.0_rk)
+         call self%get_parameter(self%Tref_si, 'Tref_si', 'degrees_Celsius', &
+            'reference temperature for opal dissolution', default=20.0_rk)
+         call self%get_parameter(self%si_sat, 'si_sat', 'mmol Si/m^3', &
+            'dissolved Si saturation concentration (<= 0 disables inhibition)', default=0.0_rk)
+         if (.not. (self%k_dis_si >= 0.0_rk)) &
+            call self%fatal_error('initialize', 'k_dis_si must be nonnegative')
+         if (.not. (self%q10_si > 0.0_rk)) &
+            call self%fatal_error('initialize', 'q10_si must be positive')
+      end if
 
       ! --- Target POM ---
       call self%register_state_dependency(self%id_RPc, 'RPc', 'mg C/m^3', &
@@ -162,8 +191,21 @@ contains
          'autolysis rate (POM to DOM)', output=output_time_step_averaged)
       call self%register_diagnostic_variable(self%id_rate_ox, 'rate_ox', 'mg C/m^3/d', &
          'direct oxidation rate (POM to CO2)', output=output_time_step_averaged)
+      ! jsasaki 2026-11-30: expose the Si transfer only for the independent law.
+      if (self%si_separate) call self%register_diagnostic_variable(self%id_rate_si, &
+         'rate_si', 'mmol Si/m^3/d', 'opal dissolution rate', output=output_time_step_averaged)
 
    end subroutine initialize
+
+   ! jsasaki 2026-11-30: reject a particulate donor without a dissolved Si receiver.
+   subroutine after_coupling(self)
+      class(type_ersem_pom_decay), intent(inout) :: self
+
+      if (.not. self%si_separate) return
+      self%opal_coupled = self%id_RPs%link%target%presence /= presence_external_optional
+      if (self%opal_coupled .and. self%id_N5s%link%target%presence == presence_external_optional) &
+         call self%fatal_error('after_coupling', 'si_separate requires N5s when RPs is coupled')
+   end subroutine after_coupling
 
    subroutine do(self, _ARGUMENTS_DO_)
       class(type_ersem_pom_decay), intent(in) :: self
@@ -175,6 +217,8 @@ contains
       real(rk) :: fAut_c, fOx_c, fTotal_c
       real(rk) :: fAut_n, fAut_p, fOx_n, fOx_p
       real(rk) :: fDecomp_n, fDecomp_p
+      ! jsasaki 2026-11-30: compute one flux for both Si pools.
+      real(rk) :: N5s, undersaturation, flux_si
 
       _LOOP_BEGIN_
 
@@ -261,7 +305,23 @@ contains
          end if
 
          ! --- Silicate ---
-         if (_AVAILABLE_(self%id_RPs)) then
+         ! jsasaki 2026-11-30: independent opal dissolution or the original organic decay law.
+         if (self%si_separate) then
+            flux_si = 0.0_rk
+            if (self%opal_coupled) then
+               _GET_(self%id_RPs, RPs)
+               undersaturation = 1.0_rk
+               if (self%si_sat > 0.0_rk) then
+                  _GET_(self%id_N5s, N5s)
+                  undersaturation = max(0.0_rk, 1.0_rk - N5s / self%si_sat)
+               end if
+               flux_si = self%k_dis_si * th_q10(ETW, self%q10_si, self%Tref_si) &
+                         * undersaturation * max(0.0_rk, RPs)
+               _SET_ODE_(self%id_RPs, -flux_si)
+               _SET_ODE_(self%id_N5s, +flux_si)
+            end if
+            _SET_DIAGNOSTIC_(self%id_rate_si, flux_si * (86400.0_rk / self%dt))
+         else if (_AVAILABLE_(self%id_RPs)) then
             _GET_(self%id_RPs, RPs)
             _SET_ODE_(self%id_RPs, -(k_aut_eff + k_ox_eff) * max(0.0_rk, RPs))
             if (_AVAILABLE_(self%id_N5s)) &

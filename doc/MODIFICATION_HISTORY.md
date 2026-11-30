@@ -6,6 +6,19 @@ it is switched, and what a configuration must set to use it. The newest entry is
 
 ---
 
+## 2026-11-30: TB-FVCOM box-ersem water-column opal dissolution (T17)
+
+<!-- jsasaki 2026-11-30: record the opt-in opal kinetics and their test. -->
+
+| Module | Switch (default) | Process | Record |
+|---|---|---|---|
+| `pom_decay` | `si_separate` (false, original Si expressions) | Transfers particulate opal from `RPs` to `N5s` with a Si-specific rate, a pure Q10 temperature response and optional dissolved Si inhibition. The enabled diagnostic `rate_si` gives the transfer in mmol Si/m³/d. | [Parameters and Si pathways](pom_decay_module.md#water-column-opal-dissolution) |
+
+The [PyFABM regression test](../tests/pom_decay/test_opal.py) covers flux units, Si closure,
+coupling errors and byte comparisons with a pre-change library.
+
+---
+
 ## 2026-11-28: TB-FVCOM box-ersem aggregation sinking of diatoms (new default-off module, one default-off producer option)
 
 Made by the box-ersem work (`~/Github/TB-FVCOM/box-ersem`) from its registered design `docs/aggregation_sinking.md` (gpt-6.2-sol review, PASS in round 6; section 5.1). Nothing changes unless a configuration declares the new instances or sets the new key; with the module compiled in and no instance declared the model is bit identical to the previous build (gate I-G1, box-ersem `analysis/results/aggsink/gates/`).

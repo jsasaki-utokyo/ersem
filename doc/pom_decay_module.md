@@ -110,9 +110,49 @@ Both dom_decay and B1 act on the same R1/R2/R3 pools simultaneously.
 | `Tref` | °C | 20.0 | Reference temperature |
 | `K_O2` | mmol O2/m³ | 5.0 | O2 half-saturation |
 | `ur_O2` | mmol O2/mg C | 0.1 | O2 per C (direct oxidation only) |
+| `si_separate` | – | false | Enable independent water-column opal dissolution for this POM class |
+| `k_dis_si` | 1/d | 0 | Nonnegative opal dissolution rate at `Tref_si` |
+| `q10_si` | – | 2 | Positive Q10 for opal dissolution |
+| `Tref_si` | °C | 20 | Opal reference temperature |
+| `si_sat` | mmol Si/m³ | 0 | Dissolved Si saturation concentration. Values ≤ 0 disable saturation inhibition |
+| `rates_per_day` | – | true | Apply all three rate coefficients per day. False reproduces the historical per-second interpretation |
 
 **Note on defaults:** BROM defaults (k_autolysis=0.15) are too high for
 Tokyo Bay. Phase 39b found k_aut_R6=0.02-0.03 is optimal (see Validation).
+
+### Water-column opal dissolution
+
+<!-- jsasaki 2026-11-30: document the independent opal law and the related Si pathways. -->
+
+With `si_separate: false` (or omitted), particulate Si follows the sum of the effective
+autolysis and oxidation rates. With `si_separate: true`, set `k_dis_si` for each POM class
+that dissolves. A coupled `RPs` requires a coupled `N5s`, including when `si_sat <= 0`.
+
+```text
+u = max(0, 1 - N5s / si_sat)  if si_sat > 0, otherwise 1
+F = k_dis_si * q10_si^((T - Tref_si)/10) * u * max(0, RPs)
+dRPs/dt = -F
+dN5s/dt = +F
+```
+
+Only the independent law registers `rate_si`. It reports the flux in mmol Si/m³/d
+under either `rates_per_day` setting and gives zero for an uncoupled `RPs`.
+For example, at `T = Tref_si`, with zero oxygen, `si_sat = 0`, `k_dis_si = 0.125/d`
+and `RPs = 8 mmol Si/m³`, the donor loses and the receiver gains 1 mmol Si/m³/d.
+
+#### Other Si pathways in ERSEM
+
+| Source in `src/` | Si transfer and interpretation |
+|---|---|
+| `pelagic_base.F90` | Optional `k1` applies the same Q10-adjusted first-order rate to each constituent. For Si the product is configurable (`prodS`). A particulate donor coupled to dissolved Si gives water-column opal dissolution. |
+| `benthic_base.F90`, `fluff.F90` | Optional `remin` converts bed Si directly to bottom-water `N5s` at the same temperature-adjusted rate as the other constituents. Fluff calls the base routine. For biogenic particles this is benthic opal dissolution. |
+| `benthic_column_particulate_matter.F90`, `benthic_column_dissolved_matter.F90` | Layer `remin` transfers particulate Si to `s_remin_target` using layer stock and Q10. The L4 benthic test case uses Si-only Q6 layer instances with `remin = 0.007/d` coupled to K5 pore water. This is benthic opal dissolution. Subsequent pore-water exchange transports dissolved Si across the bed surface. |
+| `primary_producer.F90` | Living cells release excess quota, `max(0, sP - qsc*cP)/onedayX`, to dissolved Si through net uptake. This is quota regulation. Lysis transfers `sdo*sP` to particulate `RPs`. |
+| `microzooplankton.F90`, `mesozooplankton.F90`, `benthic_fauna.F90` | Grazing routes all prey Si to detritus. The water-column grazers credit `RPs`, and the bed fauna credit `Q6s` for both pelagic and benthic food. The Si stays particulate. |
+| `bacteria.F90`, `bacteria_docdyn.F90`, `benthic_bacteria.F90`, `dom_decay.F90` | Neither pelagic bacterial implementation processes Si during POM use. Benthic bacteria debit only food C, N and P. DOM oxidation has no Si flux. |
+| `phyto_aggregation.F90`, `pelagic_base.F90`, `fluff.F90`, `benthic_pom_class_split.F90`, `benthic_column_particulate_matter.F90` | Aggregation and breakup, deposition, fluff incorporation, bed-class splitting, burial and resuspension redistribute particulate Si. |
+| `benthic_cao.F90` | The optional calcium-silicate surrogate debits its mineral inventory and supplies bottom-water `N5s` and alkalinity. Its substrate is calcium silicate. |
+| `carbonate.F90`, `carbonate_engine.F90`, `benthic_calcite.F90` | Dissolved Si contributes to carbonate chemistry and alkalinity calculations. The calculations consume no solid Si. |
 
 ### Recommended Values per POM Class
 
