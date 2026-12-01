@@ -6,6 +6,22 @@ it is switched, and what a configuration must set to use it. The newest entry is
 
 ---
 
+## 2026-12-01: oxygen saturation, use `iswO2: 2` (Weiss 1970) (configuration correction, no source change)
+
+<!-- jsasaki 2026-12-01: record the O2 saturation setting corrected in TB-FVCOM box-ersem. -->
+
+**No ERSEM source was changed.** `oxygen` already offers both formulations: `iswO2` 1 (legacy ERSEM, `31.25 (475 - 2.65 S)/(33.5 + T)`) and 2 (Weiss 1970). The TB-FVCOM box-ersem configuration used 1, which is about 2.4 % below Weiss (10 degC, S 32: 280.32 against 287.32 mmol/m3; 25 degC, S 28: 214.10 against 219.45). Its reference now sets `O2/iswO2: 2`; the gain in skill was not the reason.
+
+| Module | Switch | What it reaches | Record |
+|---|---|---|---|
+| `oxygen` | `iswO2` (no default in the source; 1 or 2 must be given) | `O2_osat`, `O2_AOU`, the relative saturation `O2_eO2mO2` (FABM `fractional_saturation_of_oxygen`) and the air-sea flux `k (O2_osat - O2_o)`. The relative saturation is also read by `bacteria_docdyn` and `bacteria` (substrate uptake and respiration yield) and by `mesozooplankton` and `microzooplankton` (mortality, only with `isw_o2lim` 0) | TB-FVCOM `box-ersem/docs/o2_saturation_t29.md` |
+
+Test (2020, first pass, binary `muse23`, the yaml differs in this one line): no repairs, C/N/P/Si closure at most 6.9e-14 relative, replay of Weiss, saturation, AOU and Wanninkhof 2014 flux passed. Weighted annual DO (4 MPOS stations), 1 -> 2: surface r 0.604 -> 0.604, RMSE 1.61 -> 1.55, bias -0.63 -> -0.47 mg/L; bottom r 0.898 -> 0.899, RMSE 1.34 -> 1.30, bias -0.53 -> -0.40 mg/L. Losses: the August-September surface DO excess grows, and annual DO RMSE rises at Urayasu; per-station tables are in the record.
+
+**For other users: check `iswO2` in your yaml.** Configurations with `iswO2: 1` keep the low saturation, including the FVCOM-ERSEM yaml files in TB-FVCOM `ersem/`, which were not changed. A change alters DO and B1 activity, so re-evaluate (and re-tune where needed). MUSE has its own oxygen fit (Garcia-Gordon form, factor 1.025), inactive in the box-ersem coupling.
+
+---
+
 ## 2026-12-01: primary_producer background sinking applied once (defect fix, changes results for producers with rm > 0)
 
 <!-- jsasaki 2026-12-01: record the doubled-velocity fix and its gate. -->
