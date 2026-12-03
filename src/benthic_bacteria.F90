@@ -31,6 +31,10 @@ module ersem_benthic_bacteria
       type (type_horizontal_dependency_id) :: id_o2_bed
       integer :: isw_bed_o2lim
       real(rk) :: o2_bed_half
+      ! jsasaki 2026-12-03: the sulfur model supplies the anaerobic weights when the cascade is on.
+      integer :: redox_layer
+      type(type_horizontal_dependency_id) :: id_redox_weight(3)
+      type(type_horizontal_diagnostic_variable_id) :: id_redox_c(3), id_redox_o2_c
       type (type_state_variable_id)        :: id_O2o  ! pelagic oxygen for respiration Monod (jsasaki 2026-02-15)
       type (type_bottom_state_variable_id) :: id_H2S_col  ! column free sulfide, read only (2026-09-10)
       type (type_horizontal_dependency_id) :: id_H2S_col_diag  ! the same, coupled to a diagnostic total (SR3-B, 2026-09-23)
@@ -276,20 +280,33 @@ contains
       call self%register_state_dependency(self%id_K1p,'K1p','mmol P/m^2','phosphate')   ! jsasaki 2026-10-07: review round 1 #15: units (metadata only)
       call self%register_state_dependency(self%id_G2o,'G2o','mmol O_2/m^2','oxygen')
 
-      ! jsasaki 2026-12-03: optional limitation by actual layer-1 oxygen inventory
-      ! jsasaki 2026-12-03: owner: the O2 limitation is the fundamental fix of the O2 negativity (box-ersem docs/o2_limitation_t45.md), so it is ON by default; 0 restores the legacy behaviour
-      ! jsasaki 2026-12-03: astra review t45 #2: ON by default only for aerobic bacteria (hO2 or hO2resp > 0); anaerobic H2 defaults to 0
+      ! jsasaki 2026-12-03: the aerobic instance uses layer 1, the anaerobic instance layer 2.
+      self%redox_layer = merge(1,2,self%hO2 > 0.0_rk .or. self%hO2resp > 0.0_rk)
       call self%get_parameter(self%isw_bed_o2lim,'isw_bed_o2lim','-', &
-         'layer-1 oxygen limitation (0: off, 1: on)', &
-         default=merge(1, 0, self%hO2 > 0.0_rk .or. self%hO2resp > 0.0_rk),minimum=0,maximum=1)
-      if (self%isw_bed_o2lim == 1) then
+         'layer-1 oxygen limitation in legacy respiration (0: off, 1: on)', &
+         default=merge(1,0,self%redox_layer == 1),minimum=0,maximum=1)
+      if (self%isw_bed_o2lim == 1 .or. self%redox_layer == 1) then
          call self%get_parameter(self%o2_bed_half,'o2_bed_half','mmol O_2/m^3', &
             'half-saturation for the layer-1 oxygen factor',default=1.0_rk)
          if (.not. (self%o2_bed_half > 0.0_rk .and. self%o2_bed_half < huge(1.0_rk))) &
             call self%fatal_error('initialize','o2_bed_half must be positive and finite')
          call self%register_dependency(self%id_o2_bed,'o2_bed','mmol O_2/m^2', &
-            'actual layer-1 oxygen inventory')
+            'actual layer-1 oxygen inventory',required=self%isw_bed_o2lim == 1)
+         call self%request_coupling(self%id_o2_bed, sediment_layer_1_oxygen_inventory)
       end if
+      do ifood = 1, 3
+         call self%register_dependency(self%id_redox_weight(ifood), &
+            sediment_redox_weight(ifood,self%redox_layer),required=.false.)
+      end do
+      call self%register_diagnostic_variable(self%id_redox_c(redox_no3),'redox_C_NO3','mmol C/m^2/d', &
+         'organic carbon respired on nitrate', standard_variable=sediment_redox_no3_c(self%redox_layer), &
+         domain=domain_bottom,source=source_do_bottom)
+      call self%register_diagnostic_variable(self%id_redox_c(redox_fe),'redox_C_Fe3','mmol C/m^2/d', &
+         'organic carbon respired on Fe(III)',domain=domain_bottom,source=source_do_bottom)
+      call self%register_diagnostic_variable(self%id_redox_c(redox_so4),'redox_C_SO4','mmol C/m^2/d', &
+         'organic carbon respired on sulfate',domain=domain_bottom,source=source_do_bottom)
+      call self%register_diagnostic_variable(self%id_redox_o2_c,'redox_C_O2','mmol C/m^2/d', &
+         'organic carbon respired on oxygen in the redox cascade',domain=domain_bottom,source=source_do_bottom)
       ! Pelagic oxygen for Monod respiration limitation (jsasaki 2026-02-15)
       call self%register_state_dependency(self%id_O2o,'O2o','mmol O_2/m^3','pelagic oxygen')
       ! FREE-SULFIDE INHIBITION (2026-09-10, nippon-steel docs/114 DS). Sulfate
@@ -406,6 +423,12 @@ contains
       real(rk) :: Bbal_v          ! jsasaki 2026-10-07: bookkeeping state value (isw_diag = 1)
       real(rk) :: excess_resp     ! jsasaki 2026-10-07: overflow respiration actually realised (isw_overflow = 1)
       real(rk) :: o2_bed, f_o2_bed   ! jsasaki 2026-12-03: layer-1 O2 and its Monod factor
+      ! jsasaki 2026-12-03: share of potential respiration realized on each acceptor.
+      real(rk) :: redox_weight(3), oxic_share, potential_c, oxygen_sink
+      logical :: cascade
+      integer :: acceptor
+
+      cascade = _AVAILABLE_HORIZONTAL_(self%id_redox_weight(redox_no3))
 
       _HORIZONTAL_LOOP_BEGIN_
 
@@ -418,7 +441,9 @@ contains
          _GET_HORIZONTAL_(self%id_Dm,Dm)   ! depth of the sediment layer that represents bacterial habitat
 
          ! jsasaki 2026-12-03: in H1, Dm is the oxic layer thickness
-         if (self%isw_bed_o2lim == 1) then
+         if (self%isw_bed_o2lim == 1 .or. (cascade .and. self%redox_layer == 1)) then
+            if (.not. _AVAILABLE_HORIZONTAL_(self%id_o2_bed)) &
+               call self%fatal_error('do_bottom','aerobic redox respiration requires the layer-1 oxygen inventory')
             _GET_HORIZONTAL_(self%id_o2_bed,o2_bed)
             o2_bed = max(0.0_rk,o2_bed)/max(Dm,0.0001_rk)
             f_o2_bed = o2_bed/(o2_bed + self%o2_bed_half)
@@ -510,25 +535,39 @@ contains
          fK1Hp = fQIHc * self%qpc
          if (fK1Hp>0) fK1Hp = fK1Hp * K1a/(K1a+fK1Hp)
 
-         !---> jsasaki 2026-10-07: family B unification (X1, plan amendment 2): the diagnostic mode, one complete budget
+         ! jsasaki 2026-12-03: retain the T45 water and bed limits on the aerobic share.
+         _GET_(self%id_O2o, O2o)
+         O2o = max(0.0_rk,O2o)
+         if (self%hO2resp > 0.0_rk) then
+            f_O2_resp = O2o**3 / (O2o**3 + self%hO2resp**3)
+         else if (self%hO2 > 0.0_rk) then
+            f_O2_resp = O2o / (O2o + self%hO2)
+         else
+            f_O2_resp = 1.0_rk
+         end if
+         if (self%isw_bed_o2lim == 1 .or. (cascade .and. self%redox_layer == 1)) &
+            f_O2_resp = f_O2_resp * f_o2_bed
+         oxic_share = 0.0_rk
+         redox_weight = 0.0_rk
+         if (cascade) then
+            if (self%redox_layer == 1) oxic_share = f_O2_resp
+            do acceptor = 1, 3
+               _GET_HORIZONTAL_(self%id_redox_weight(acceptor),redox_weight(acceptor))
+            end do
+            redox_weight = (1.0_rk - oxic_share) * redox_weight
+            f_O2_resp = oxic_share + sum(redox_weight)
+         end if
+
+         ! Diagnostic bacteria use the same extent for substrate C/N/P and remineralization.
          if (self%isw_diag == 1) then
-            ! jsasaki 2026-10-07: review round 1 #2: the realised extent (substrate loss, DIC, O2 draw, nutrient release) carries
-            ! the same acceptor limit as the legacy respiration: the water-O2 factor, hO2resp (cubic Hill) or hO2 (Monod)
-            _GET_(self%id_O2o, O2o)
-            if (self%hO2resp > 0.0_rk) then
-               f_O2_resp = max(0.0_rk, O2o)**3 / (max(0.0_rk, O2o)**3 + self%hO2resp**3)
-            else if (self%hO2 > 0.0_rk) then
-               f_O2_resp = max(0.0_rk, O2o) / (max(0.0_rk, O2o) + self%hO2)
-            else
-               f_O2_resp = 1.0_rk
-            end if
-            ! jsasaki 2026-12-03: limit the whole diagnostic-mode mineralization extent
-            if (self%isw_bed_o2lim == 1) f_O2_resp = f_O2_resp * f_o2_bed
+            potential_c = sum(fQc*(1._rk-self%food%pue))
             fQc = fQc * f_O2_resp; fQn = fQn * f_O2_resp; fQp = fQp * f_O2_resp
             fQIHc = sum(fQc)
             ! all uptake is mineralised once, except the excreted fraction pue (back to Q1 as in the legacy law)
             fHG3c = sum(fQc*(1._rk-self%food%pue))
-            _SET_BOTTOM_ODE_(self%id_G2o,-(1.0_rk-self%p_sulf)*fHG3c/CMass)
+            oxygen_sink = -(1.0_rk-self%p_sulf)*fHG3c/CMass
+            if (cascade) oxygen_sink = -oxic_share*potential_c/CMass
+            _SET_BOTTOM_ODE_(self%id_G2o,oxygen_sink)
             _SET_BOTTOM_ODE_(self%id_G3c, fHG3c/CMass)
             _SET_HORIZONTAL_DIAGNOSTIC_(self%id_fHG3c,fHG3c)
             fK4Hn = -sum(fQn*(1._rk-self%food%pue))            ! negative: release
@@ -573,7 +612,7 @@ contains
             _SET_HORIZONTAL_DIAGNOSTIC_(self%id_fHQPn,0.0_rk)
             _SET_HORIZONTAL_DIAGNOSTIC_(self%id_fHQPp,0.0_rk)
             if (self%isw_ledger == 1) then
-               _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_resp_G2o,-(1.0_rk-self%p_sulf)*fHG3c/CMass)
+               _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_resp_G2o,oxygen_sink)
                _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_resp_G3c, fHG3c/CMass)
                _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_nutr_K4n,-fK4Hn)
                _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_nutr_K1p,-fK1Hp)
@@ -581,35 +620,15 @@ contains
             end if
          else
          !<--- jsasaki 2026-10-07
-         ! Monod-type oxygen limitation for aerobic respiration (jsasaki 2026-02-15)
-         ! Aerobic bacteria (H1) require O2 for respiration. Without this factor,
-         ! basal respiration consumes O2 unconditionally, driving it negative.
-         ! Uses pelagic O2 concentration with Monod kinetics.
-         _GET_(self%id_O2o, O2o)
-         if (self%hO2resp > 0.0_rk) then
-            ! Steep metabolic depression under hypoxia (jsasaki 2026-08-15,
-            ! docs/13 of the nippon-steel repo): cubic-Hill response.
-            f_O2_resp = max(0.0_rk, O2o)**3 &
-               / (max(0.0_rk, O2o)**3 + self%hO2resp**3)
-         else if (self%hO2 > 0.0_rk) then
-            f_O2_resp = max(0.0_rk, O2o) / (max(0.0_rk, O2o) + self%hO2)
-         else
-            f_O2_resp = 1.0_rk  ! hO2=0 means no Monod limitation
-         end if
-
-         ! Respiration (reduction in bacterial carbon and dissolved oxygen, increase in
-         ! dissolved inorganic carbon, ammonium, phosphate)
-         ! Limited by O2 availability via Monod factor (jsasaki 2026-02-15)
-         ! jsasaki 2026-12-03: limit both the respiratory flux and any aerobic overflow
-         if (self%isw_bed_o2lim == 1) f_O2_resp = f_O2_resp * f_o2_bed
-         fHG3c = (self%pur * fQIHc + self%sr * HcP * eT) * f_O2_resp
-         ! The p_sulf fraction respires on sulfate: no G2o draw; the redox
-         ! consequence is carried by the sulfur cycle (docs/14).
-         _SET_BOTTOM_ODE_(self%id_G2o,-(1.0_rk-self%p_sulf)*fHG3c/CMass)  ! oxygen or reduction equivalent
+         potential_c = self%pur * fQIHc + self%sr * HcP * eT
+         fHG3c = potential_c * f_O2_resp
+         oxygen_sink = -(1.0_rk-self%p_sulf)*fHG3c/CMass
+         if (cascade) oxygen_sink = -oxic_share*potential_c/CMass
+         _SET_BOTTOM_ODE_(self%id_G2o,oxygen_sink)
          _SET_BOTTOM_ODE_(self%id_G3c, fHG3c/CMass)
          if (self%isw_ledger == 1) then
-            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_resp_G2o,-(1.0_rk-self%p_sulf)*fHG3c/CMass)
-            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_resp_G3c, fHG3c/CMass)
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_resp_G2o,oxygen_sink)
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_resp_G3c,fHG3c/CMass)
          end if
          _SET_HORIZONTAL_DIAGNOSTIC_(self%id_fHG3c,fHG3c)
 
@@ -667,11 +686,18 @@ contains
             ! the limit refuses returns to POM (conserving), so no unsupported carbon is oxidised
             excess_resp = f_O2_resp * excess_c
             _SET_BOTTOM_ODE_(self%id_Q6c,(excess_c - excess_resp)/CMass)
-            _SET_BOTTOM_ODE_(self%id_G2o,-(1.0_rk-self%p_sulf)*excess_resp/CMass)
+            if (cascade) then
+               _SET_BOTTOM_ODE_(self%id_G2o,-oxic_share*excess_c/CMass)
+               potential_c = potential_c + excess_c
+            else
+               _SET_BOTTOM_ODE_(self%id_G2o,-(1.0_rk-self%p_sulf)*excess_resp/CMass)
+            end if
             _SET_BOTTOM_ODE_(self%id_G3c, excess_resp/CMass)
             _SET_HORIZONTAL_DIAGNOSTIC_(self%id_fHG3c,fHG3c + excess_resp)
             if (self%isw_ledger == 1) then
-               _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_resp_G2o,-(1.0_rk-self%p_sulf)*(fHG3c + excess_resp)/CMass)
+               oxygen_sink = -(1.0_rk-self%p_sulf)*(fHG3c + excess_resp)/CMass
+               if (cascade) oxygen_sink = -oxic_share*potential_c/CMass
+               _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_resp_G2o,oxygen_sink)
                _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_resp_G3c,(fHG3c + excess_resp)/CMass)
             end if
          end if
@@ -704,6 +730,12 @@ contains
          _SET_HORIZONTAL_DIAGNOSTIC_(self%id_fHQPn,sfHQ6 * HcP * self%qnc)
          _SET_HORIZONTAL_DIAGNOSTIC_(self%id_fHQPp,sfHQ6 * HcP * self%qpc)
          end if   ! jsasaki 2026-10-07: end of the legacy / saturating / multiplier-test branch (isw_diag /= 1)
+
+         ! jsasaki 2026-12-03: nitrogen and sulfur use these realized extents as their sole OM redox input.
+         _SET_HORIZONTAL_DIAGNOSTIC_(self%id_redox_o2_c,oxic_share*potential_c/CMass)
+         do acceptor = 1, 3
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_redox_c(acceptor),redox_weight(acceptor)*potential_c/CMass)
+         end do
 
       _HORIZONTAL_LOOP_END_
 

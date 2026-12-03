@@ -39,6 +39,9 @@ module ersem_benthic_column_dissolved_matter
       real(rk) :: ads(nlayers)
       real(rk) :: relax
       real(rk) :: h_supply, minD
+      ! jsasaki 2026-12-03: native nitrate with active redox uptake needs a nonnegative equilibrium fit.
+      logical :: is_nitrate_profile
+      type(type_horizontal_dependency_id) :: id_nitrate_redox_weight
       integer :: isw_o2_supply   ! jsasaki 2026-12-03: conservative G2 interface exchange
       real(rk) :: conc_lag = 0.0_rk     ! jsasaki 2026-10-18: Step 4b: relaxation time (d) of the lagged layer concentrations; 0 = off
       real(rk) :: cmix_scale = 1.0_rk   ! jsasaki 2026-10-07: unification family C wave 2: per-solute scale of the interface resistance (R_i/R_O2)
@@ -120,11 +123,10 @@ contains
          &(numerical safeguard; 0 disables it)',default=0.0_rk,minimum=0.0_rk)
 
       ! jsasaki 2026-12-03: use a separate, positive uptake scale for the oxic layer
-      ! jsasaki 2026-12-03: owner: the O2 limitation is the fundamental fix of the O2 negativity (box-ersem docs/o2_limitation_t45.md), so it is ON by default; 0 restores the legacy behaviour
-      ! jsasaki 2026-12-03: astra review t45 #1: ON by default only for the layer-1 oxygen column (G2); other columns default to 0
+      ! jsasaki 2026-12-03: owner: O2 limitation is the default
       call self%get_parameter(self%isw_o2_supply,'isw_o2_supply','-', &
          'conservative layer-1 oxygen supply limit (0: off, 1: on)', &
-         default=merge(1, 0, composition == 'o' .and. self%last_layer == 1),minimum=0,maximum=1)
+         default=merge(1,0,composition == 'o' .and. self%last_layer == 1),minimum=0,maximum=1)
       if (self%isw_o2_supply == 1) then
          if (composition /= 'o' .or. self%last_layer /= 1) &
             call self%fatal_error('initialize','isw_o2_supply requires composition o and last_layer 1')
@@ -133,6 +135,10 @@ contains
          if (.not. (self%h_supply > 0.0_rk .and. self%h_supply < huge(1.0_rk))) &
             call self%fatal_error('initialize','o2_supply_half must be positive and finite')
       end if
+      ! jsasaki 2026-12-03: the cascade is present when its layer-2 nitrate weight is available.
+      self%is_nitrate_profile = composition == 'n' .and. self%last_layer == 2
+      if (self%is_nitrate_profile) call self%register_dependency(self%id_nitrate_redox_weight, &
+         sediment_redox_weight(redox_no3,2),required=.false.)
       if (self%last_layer/=nlayers) then
          ! UNITS CORRECTED IN THIS FORK 2026-09-14; upstream is unchanged.
          ! Every one of its five uses below (the two inventory ODEs, the
@@ -250,7 +256,11 @@ contains
       if (present(nonnegative)) info%nonnegative = nonnegative
 
       ! State variable for depth-integrated matter [adsorbed + in pore water]
-      if (info%nonnegative) then
+      ! jsasaki 2026-12-03: owner: O2 limitation is the default for the layer-1 oxygen column.
+      if (name == 'o' .and. self%last_layer == 1) then
+         call self%register_state_variable(info%id_int,name,units,long_name,background_value=background_value, &
+            minimum=0._rk,standard_variable=sediment_layer_1_oxygen_inventory)
+      else if (info%nonnegative) then
          call self%register_state_variable(info%id_int,name,units,long_name,background_value=background_value,minimum=0._rk)
       else
          call self%register_state_variable(info%id_int,name,units,long_name,background_value=background_value)
@@ -348,6 +358,11 @@ contains
       real(rk) :: residual_per_layer(nlayers)
       real(rk) :: conc_l, lag_l   ! jsasaki 2026-10-18: Step 4b
 
+      logical :: limit_nitrate_profile
+
+      limit_nitrate_profile = .false.
+      if (self%is_nitrate_profile) limit_nitrate_profile = _AVAILABLE_HORIZONTAL_(self%id_nitrate_redox_weight)
+
       _HORIZONTAL_LOOP_BEGIN_
 
       ! Retrieve physical properties of sediment column:
@@ -394,7 +409,10 @@ contains
       ! if sms<-c_pel/cmix, c_top would become negative. To counter that problem, we apply the Patankar trick
       ! (Patankar 1980; Burchard et al. 2003 ApNumMat Eq 16), which guarantees a positive c_top while preserving first order
       ! accuracy of the (originally linear) relation. JB 24/06/2015, 10/11/2015
-      if (sms>=0._rk .or. .not. info%nonnegative) then
+      ! jsasaki 2026-12-03: treat nitrate as nonnegative in the exchange and profile fit.
+      ! A large sink can exhaust nitrate above layer 2; fit a collapsed lower layer from zero.
+      if (limit_nitrate_profile) c_pel = max(0.0_rk,c_pel)
+      if (sms>=0._rk .or. .not. (info%nonnegative .or. limit_nitrate_profile)) then
          ! Sediment column produces tracer or tracer does not need to be positive definite. Use original linear relation.
          c_top = c_pel + cmix*sms
       else
@@ -417,6 +435,10 @@ contains
             call compute_equilibrium_profile(diff(ilayer),c_top,sms_per_layer(ilayer),sum(sms_per_layer(ilayer+1:)),Dm(ilayer)-d_top,c_bot,c_int_per_layer_eq(ilayer))
             d_top = Dm(ilayer)
             c_top = c_bot
+            if (limit_nitrate_profile) then
+               c_top = max(0.0_rk,c_top)
+               c_int_per_layer_eq(ilayer) = max(0.0_rk,c_int_per_layer_eq(ilayer))
+            end if
          end do
 
          ! Last layer: the pore water concentration drops to zero.
@@ -425,6 +447,10 @@ contains
          call compute_final_equilibrium_profile(diff(self%last_layer),c_top,sms_per_layer(self%last_layer),sum(sms_per_layer(self%last_layer+1:)),Dm(nlayers)-d_top,H_eq,c_int_per_layer_eq(self%last_layer))
 
          d_top = d_top + max(self%minD, H_eq)
+         if (limit_nitrate_profile) then
+            d_top = min(Dm(nlayers),d_top)
+            c_int_per_layer_eq(self%last_layer) = max(0.0_rk,c_int_per_layer_eq(self%last_layer))
+         end if
          if (H_eq <= self%minD) then
             ! Layer too thin - treat it as completely collapsed (next layer starts with orginal surface concentration c_top)
             c_int_per_layer_eq(self%last_layer) = 0
@@ -491,7 +517,7 @@ contains
          ! Net change in column-integrated mass must equal column-integrated production - surface exchange.
          ! Thus, surface exchange = column-integrated production - net change (net change = relaxation)
          flux_pel = sms-(c_int_eq-(c_int+c_int_deep))/self%relax
-         call limit_uptake_to_supply(self%h_supply,info%nonnegative,c_pel,flux_pel,flux_cut)
+         call limit_uptake_to_supply(self%h_supply,info%nonnegative .or. limit_nitrate_profile,c_pel,flux_pel,flux_cut)
          _SET_BOTTOM_EXCHANGE_(info%id_pel,flux_pel)
          _SET_HORIZONTAL_DIAGNOSTIC_(info%id_pbf,flux_pel)
          _SET_HORIZONTAL_DIAGNOSTIC_(info%id_cut,flux_cut)

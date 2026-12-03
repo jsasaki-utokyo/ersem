@@ -240,8 +240,8 @@ contains
       ! jsasaki 2026-10-11: review r2 #109: both O2-inhibition constants must be finite (NaN passes the bounds comparisons of the parameter reader)
       if (.not. (self%o2ref_inh >= 0.0_rk .and. self%o2ref_inh <= huge(1.0_rk) .and. self%K_o2inh >= 1.0e-6_rk .and. self%K_o2inh <= huge(1.0_rk))) &
          call self%fatal_error('initialize', 'o2ref_inh and K_o2inh must be finite (o2ref_inh >= 0, K_o2inh >= 1e-6)')
-      !---> jsasaki 2026-11-22: O2 limitation of rest respiration (docs/plankton_o2_limitation.md 5.1); 0 (default): nothing read
-      ! jsasaki 2026-12-03: owner: the O2 limitation is the fundamental fix of the O2 negativity (box-ersem docs/o2_limitation_t45.md), so it is ON by default; 0 restores the legacy behaviour
+      !---> jsasaki 2026-11-22: O2 limitation of rest respiration (docs/plankton_o2_limitation.md 5.1); 0: nothing read
+      ! jsasaki 2026-12-03: owner: O2 limitation is the default
       call self%get_parameter(self%isw_o2lim, 'isw_o2lim', '', 'O2 limitation of rest respiration, unmet part to lysis [0: none]', &
                               default=1, minimum=0, maximum=1)
       if (self%isw_o2lim == 1) then

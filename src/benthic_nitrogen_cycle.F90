@@ -15,6 +15,9 @@ module ersem_benthic_nitrogen_cycle
       type (type_state_variable_id)        :: id_N4n
       type (type_dependency_id)            :: id_ETW,id_ph
       type (type_horizontal_dependency_id) :: id_D1m,id_K6_sms,id_layer2_thickness
+      ! jsasaki 2026-12-03: organic-carbon-driven nitrate reduction, separate from the K6 ledger.
+      type(type_horizontal_dependency_id) :: id_redox_no3_c(2)
+      type(type_horizontal_diagnostic_variable_id) :: id_redox_denit(2), id_redox_dnra(2)
       type (type_horizontal_diagnostic_variable_id) :: id_jM3M4n,id_jM3G4n
       type (type_horizontal_diagnostic_variable_id) :: id_nrate
       ! ledger counters (isw_ledger = 1 only; nippon-steel docs/119 FC1)
@@ -69,7 +72,7 @@ contains
       call self%register_dependency(self%id_D1m,depth_of_bottom_interface_of_layer_1)
 
       ! jsasaki 2026-12-03: optional limitation by actual layer-1 oxygen inventory
-      ! jsasaki 2026-12-03: owner: the O2 limitation is the fundamental fix of the O2 negativity (box-ersem docs/o2_limitation_t45.md), so it is ON by default; 0 restores the legacy behaviour
+      ! jsasaki 2026-12-03: owner: O2 limitation is the default
       call self%get_parameter(self%isw_bed_o2lim,'isw_bed_o2lim','-', &
          'layer-1 oxygen limitation (0: off, 1: on)',default=1,minimum=0,maximum=1)
       if (self%isw_bed_o2lim == 1) then
@@ -79,6 +82,7 @@ contains
             call self%fatal_error('initialize','o2_bed_half must be positive and finite')
          call self%register_dependency(self%id_o2_bed,'o2_bed','mmol O_2/m^2', &
             'actual layer-1 oxygen inventory')
+         call self%request_coupling(self%id_o2_bed, sediment_layer_1_oxygen_inventory)
       end if
 
       call self%register_dependency(self%id_ETW,standard_variables%temperature)
@@ -156,6 +160,18 @@ contains
               source=source_do_bottom)
       end if
 
+      ! jsasaki 2026-12-03: optional inputs keep configurations without native OM respiration usable.
+      call self%register_dependency(self%id_redox_no3_c(1), sediment_redox_no3_c(1),required=.false.)
+      call self%register_dependency(self%id_redox_no3_c(2), sediment_redox_no3_c(2),required=.false.)
+      call self%register_diagnostic_variable(self%id_redox_denit(1),'redox_denit_1','mmol N/m^2/d', &
+         'organic-matter denitrification in layer 1',source=source_do_bottom)
+      call self%register_diagnostic_variable(self%id_redox_denit(2),'redox_denit_2','mmol N/m^2/d', &
+         'organic-matter denitrification in layer 2',source=source_do_bottom)
+      call self%register_diagnostic_variable(self%id_redox_dnra(1),'redox_dnra_1','mmol N/m^2/d', &
+         'organic-matter DNRA in layer 1',source=source_do_bottom)
+      call self%register_diagnostic_variable(self%id_redox_dnra(2),'redox_dnra_2','mmol N/m^2/d', &
+         'organic-matter DNRA in layer 2',source=source_do_bottom)
+
       ! Create a child model that provides a K6 diagnostic. Other models (e.g., anaerobic bacteria) can attach to that to provide it with sink/source terms.
       ! In turn, these are then picked up by this model (type_ersem_benthic_nitrogen_cycle) and translated into chnages in NO3 and O2.
       allocate(child)
@@ -175,6 +191,12 @@ contains
       real(rk) :: K6_sms,layer2_thickness,K3n2
       real(rk) :: MU_m2,eN2,jMIno3,jM3M4n,jM3G4n
       real(rk) :: o2_bed   ! jsasaki 2026-12-03: layer-1 O2 for nitrification
+      real(rk) :: no3_c(2), denit(2), dnra(2), no3_per_c, denit_fraction
+      integer :: layer
+
+      ! jsasaki 2026-12-03: CH2O supplies four electrons per C. Existing f_DNRA overrides pdenit.
+      denit_fraction = min(1.0_rk,max(0.0_rk,self%pdenit))
+      no3_per_c = 4.0_rk/(5.0_rk*denit_fraction + 8.0_rk*(1.0_rk-denit_fraction))
 
       _HORIZONTAL_LOOP_BEGIN_
          _GET_HORIZONTAL_(self%id_K3n,K3nP)
@@ -237,6 +259,28 @@ contains
          end if
 
          ! Retrieve oxygen debt to to anaerobic respiration, depth-integrated nitrate in oxidized layer, thickness of oxidized layer.
+         ! jsasaki 2026-12-03: these extents produce N2-N and NH4-N with no O2 debit.
+         no3_c = 0.0_rk
+         do layer = 1, 2
+            if (_AVAILABLE_HORIZONTAL_(self%id_redox_no3_c(layer))) then
+               _GET_HORIZONTAL_(self%id_redox_no3_c(layer),no3_c(layer))
+            end if
+            denit(layer) = no3_c(layer)*no3_per_c*denit_fraction
+            dnra(layer) = no3_c(layer)*no3_per_c*(1.0_rk-denit_fraction)
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_redox_denit(layer),denit(layer))
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_redox_dnra(layer),dnra(layer))
+         end do
+         _SET_BOTTOM_ODE_(self%id_K3n,-denit(1)-dnra(1))
+         _SET_BOTTOM_ODE_(self%id_K3n2,-denit(2)-dnra(2))
+         _SET_BOTTOM_ODE_(self%id_K4n,dnra(1))
+         _SET_BOTTOM_ODE_(self%id_K4n2,dnra(2))
+         _SET_BOTTOM_ODE_(self%id_G4n,sum(denit))
+         if (.not.legacy_ersem_compatibility) then
+            _SET_BOTTOM_ODE_(self%id_benTA,denit(1)+2.0_rk*dnra(1))
+            _SET_BOTTOM_ODE_(self%id_benTA2,denit(2)+2.0_rk*dnra(2))
+         end if
+
+         ! Only legacy respiration writes to K6; the native cascade supplies zero debt.
          _GET_HORIZONTAL_(self%id_K6_sms,K6_sms)
          _GET_HORIZONTAL_(self%id_K3n2,K3n2)
          _GET_HORIZONTAL_(self%id_layer2_thickness,layer2_thickness)

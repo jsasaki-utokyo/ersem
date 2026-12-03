@@ -93,17 +93,21 @@ contains
       call self%get_parameter(self%sd,     'sd',     '1/d',        'basal mortality')
       call self%get_parameter(self%sdo,    'sdo',    '1/d',        'maximum mortality due to oxygen limitation')
       call self%get_parameter(self%chro,   'chro',   '-',          'Michaelis-Menten constant for oxygen limitation')
-      !---> jsasaki 2026-11-22: O2 limitation (docs/plankton_o2_limitation.md 5.2); 0 (default): nothing read or registered
-      ! jsasaki 2026-12-03: owner: the O2 limitation is the fundamental fix of the O2 negativity (box-ersem docs/o2_limitation_t45.md), so it is ON by default; 0 restores the legacy behaviour
+      !---> jsasaki 2026-11-22: O2 limitation (docs/plankton_o2_limitation.md 5.2); 0: nothing read or registered
+      ! jsasaki 2026-12-03: owner: O2 limitation is the default
       call self%get_parameter(self%isw_o2lim, 'isw_o2lim', '', &
          'O2 limitation of feeding, rest respiration and mortality, replacing the sdo term [0: none]', default=1, minimum=0, maximum=1)
       if (self%isw_o2lim == 1) then
          call self%get_parameter(self%o2lim_rl,    'o2lim_rl',    'mmol O_2/m^3', 'O2 at and below which feeding and respiration stop', default=0.0_rk)
-         call self%get_parameter(self%o2lim_Kresp, 'o2lim_Kresp', 'mmol O_2/m^3', 'O2 at half rest respiration')
-         call self%get_parameter(self%o2lim_Kfeed, 'o2lim_Kfeed', 'mmol O_2/m^3', 'O2 at half feeding')
-         call self%get_parameter(self%o2lim_Kmort, 'o2lim_Kmort', 'mmol O_2/m^3', 'O2 at half the O2-related mortality')
+         call self%get_parameter(self%o2lim_Kresp, 'o2lim_Kresp', 'mmol O_2/m^3', 'O2 at half rest respiration', &
+            default=30.0_rk)
+         call self%get_parameter(self%o2lim_Kfeed, 'o2lim_Kfeed', 'mmol O_2/m^3', 'O2 at half feeding', &
+            default=35.0_rk)
+         call self%get_parameter(self%o2lim_Kmort, 'o2lim_Kmort', 'mmol O_2/m^3', 'O2 at half the O2-related mortality', &
+            default=10.0_rk)
          call self%get_parameter(self%o2lim_n,     'o2lim_n',     '-',            'Hill exponent of the O2 factors', default=3.0_rk)
-         call self%get_parameter(self%o2lim_sdm,   'o2lim_sdm',   '1/d',          'O2-related mortality at anoxia (at the reference temperature)')
+         call self%get_parameter(self%o2lim_sdm,   'o2lim_sdm',   '1/d',          'O2-related mortality at anoxia (at the reference temperature)', &
+            default=1.0_rk)
          if (.not. (self%o2lim_rl >= 0.0_rk .and. self%o2lim_Kresp > self%o2lim_rl .and. self%o2lim_Kfeed > self%o2lim_rl &
                     .and. self%o2lim_Kmort > self%o2lim_rl .and. max(self%o2lim_Kresp, self%o2lim_Kfeed, self%o2lim_Kmort) <= huge(1.0_rk) &
                     .and. self%o2lim_n >= 1.0_rk .and. self%o2lim_n <= 10.0_rk .and. self%o2lim_sdm >= 0.0_rk .and. self%o2lim_sdm <= huge(1.0_rk))) &

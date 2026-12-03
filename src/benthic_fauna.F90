@@ -166,7 +166,7 @@ contains
       call self%register_state_dependency(self%id_G2o,'G2o','mmol O_2/m^2','oxygen')
 
       ! jsasaki 2026-12-03: optional limitation by actual layer-1 oxygen inventory
-      ! jsasaki 2026-12-03: owner: the O2 limitation is the fundamental fix of the O2 negativity (box-ersem docs/o2_limitation_t45.md), so it is ON by default; 0 restores the legacy behaviour
+      ! jsasaki 2026-12-03: owner: O2 limitation is the default
       call self%get_parameter(self%isw_bed_o2lim,'isw_bed_o2lim','-', &
          'layer-1 oxygen limitation (0: off, 1: on)',default=1,minimum=0,maximum=1)
       if (self%isw_bed_o2lim == 1) then
@@ -176,6 +176,7 @@ contains
             call self%fatal_error('initialize','o2_bed_half must be positive and finite')
          call self%register_dependency(self%id_o2_bed,'o2_bed','mmol O_2/m^2', &
             'actual layer-1 oxygen inventory')
+         call self%request_coupling(self%id_o2_bed, sediment_layer_1_oxygen_inventory)
          call self%register_dependency(self%id_D1m_o2,depth_of_bottom_interface_of_layer_1)
       end if
       call self%register_state_dependency(self%id_K1p, 'K1p', 'mmol P/m^2','benthic phosphate in aerobic layer')

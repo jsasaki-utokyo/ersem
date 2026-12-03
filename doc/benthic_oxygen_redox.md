@@ -48,7 +48,20 @@ Known remaining items: mesozooplankton overwintering produces DIC without an O2 
 clip transiently; H2 `p_sulf: 1` (sulfate respiration instead of the K6 debt) removes the double O2 debit but also stops
 K6-driven benthic denitrification (fixed by part 2).
 
-## Part 2: bed redox cascade (in preparation, T46)
+## Part 2: bed redox cascade (T46, implemented 2026-12-03, ON by default)
+
+Implemented (patch `TB-FVCOM/box-ersem/scratch/fabm_build/muse25/t46_bed_redox.patch`, build muse25): switch
+`benthic_sulfur_cycle/isw_bed_redox` (default 1; 0 restores the T45 pathways with the configured H2 `p_sulf` and
+`remin_rate`). With potential respiration R and the T45 aerobic fraction A (H1; A = 0 for H2), using
+M_X = q_X/(K_X + q_X) and I_X = Kin_X/(Kin_X + q_X): w_N = M_N I_O, w_F = M_F I_O I_N, w_S = M_S I_O I_N I_F;
+C_O = R A and C_j = R (1 - A) w_j / max(1, w_N + w_F + w_S). Per mol C: 1 mol O2, 4/[5p + 8(1 - p)] mol nitrate-N
+(p = `pdenit`, or 1 - `f_DNRA`), 4 mol Fe(III), or 0.5 mol sulfate-S (0.5 mol sulfide returned). The cascade writes no K6
+debt; unmet demand stays organic carbon. Fe(III) reduction needs `isw_fe: 1` (MUSE iron laws). Sulfate can couple to the
+water `SO4a` anomaly. Since T46 the bed O2 coupling of H1 and the zooplankton `o2lim_*` parameters have defaults. Box
+check: 69 h Release run, reaction ledgers closed within 2.5e-13 mmol/m2, K6 O2 debit exactly 0; 108 bed O2 clippings
+(6.4e6 mmol, none in the water). Equations, stocks and run gate: TB-FVCOM `box-ersem/docs/bed_redox_t46.md`.
+
+Design target (as planned):
 
 Target: bed organic-matter remineralisation follows O2 -> NO3 -> Fe(III) -> SO4 with the MUSE law
 (`muse/src/sed_network_c.F90`, `rates`): f1 = O2/(K_O2 + O2); f2 = NO3/(K_NO3 + NO3) x inO2; f3 = Fe3/(K_Fe3 + Fe3) x

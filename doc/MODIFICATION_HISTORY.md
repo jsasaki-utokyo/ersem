@@ -6,6 +6,28 @@ it is switched, and what a configuration must set to use it. The newest entry is
 
 ---
 
+## 2026-12-03: native bed organic-matter redox cascade, ON by default (box-ersem T46)
+
+<!-- jsasaki 2026-12-03: route H1 and H2 respiration through the available electron acceptors. -->
+
+The native bed keeps the T45 O2 limit for H1's aerobic share and routes the remaining H1 demand and all H2
+demand through nitrate, reactive Fe(III), and sulfate. Layer-specific Monod factors and higher-acceptor
+inhibition use the MUSE weights and the shared Fe:sulfate partition. Unmet demand remains organic carbon.
+Nitrate reduction uses the resolved nitrate inventory and the nitrogen cycle's effective `pdenit`
+(`1 - f_DNRA` when overridden). Fe reduction uses `isw_fe: 1` and `isw_fe3red: 1`. Sulfate takes
+0.5 mol S per mol C and returns 0.5 mol sulfide. `SO4a_pel` can couple to the water sulfate anomaly for
+equal sulfur transfer, otherwise the bed uses the configured `SO4_ref` reservoir. Respiration in the
+cascade writes no K6 debt. Reoxidation charges O2 at its own reaction extent.
+
+`benthic_sulfur_cycle/isw_bed_redox` defaults to 1. Set it to 0 to restore the previous pathways and the
+configured H2 `p_sulf` and sulfur `remin_rate`. The usual H1, H2 and K3 names supply default couplings. The nitrate equilibrium fit
+keeps the interface concentration nonnegative when uptake would otherwise exhaust the upper layer.
+The T45 compatibility edits scope the defaults to their applicable instances, automatically couple bed
+O2, and supply defaults for the zooplankton O2-limitation parameters. Manganese has no pool in either
+native ERSEM or MUSE. See TB-FVCOM `box-ersem/docs/bed_redox_t46.md` for the equations, restart and run gate.
+
+---
+
 ## 2026-12-03: oxygen limitation of the remaining O2 sinks, ON by default (box-ersem T45)
 
 Why: with ERSEM's own benthos (no MUSE) the January-May 2023 Tokyo Bay box run clipped O2 273,766 times and created
@@ -20,8 +42,8 @@ Why: with ERSEM's own benthos (no MUSE) the January-May 2023 Tokyo Bay box run c
 | `benthic_column_dissolved_matter` (G2) | `isw_o2_supply: 1`, `o2_supply_half` 1.0 | the water-side O2 draw vanishes smoothly as bottom-water O2 -> 0; equal and opposite transfers | `0` |
 | `primary_producer`, `microzooplankton`, `mesozooplankton` | `isw_o2lim: 1` (existing switch, 2026-11-22) | rest respiration (and zooplankton feeding/mortality) limited by O2 | `0` |
 
-A configuration that must reproduce pre-2026-12-03 results sets the legacy values explicitly. With the defaults ON the
-new benthic couplings (`o2_bed`) and the zooplankton `o2lim_*` parameters must be supplied. H2 `p_sulf: 1` (sulfate
+A configuration that must reproduce pre-2026-12-03 results sets the legacy values explicitly. The bed O2 stock is coupled automatically and zooplankton
+`o2lim_*` parameters have defaults after the T45 compatibility edits. H2 `p_sulf: 1` (sulfate
 respiration instead of the K6 debt) is recommended with these switches but stays a per-configuration choice (it stops
 K6-driven benthic denitrification). Not affected: MUSE-coupled configurations, which do not use these benthic modules.
 

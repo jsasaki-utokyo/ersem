@@ -14,8 +14,8 @@
 !                     S0 -> burial (settling into deeper sediment)
 !   All layers:       H2S + Fe(II) -> FeS (burial, irreversible)
 !
-! Key simplification: Layer 3 is by definition anoxic in ERSEM's 3-layer
-! model, so no electron acceptor cascade check is needed.
+! jsasaki 2026-12-03: the default organic-carbon cascade uses layer-1 O2 and layer-1/2
+! nitrate. These sulfur reactions receive the realized Fe(III) and sulfate extents.
 !
 ! H2S-NO3 Oxidation (Layer 2 - Suboxic Zone):
 !   H2S diffusing from Layer 3 through Layer 2 is oxidized by nitrate
@@ -60,6 +60,18 @@ module ersem_benthic_sulfur_cycle
 
    implicit none
    private
+
+   ! jsasaki 2026-12-03: evaluate the cascade from inventories before bacterial respiration.
+   type, extends(type_base_model) :: type_om_redox_weights
+      type(iron_params) :: fep
+      logical :: fe_reduction
+      real(rk) :: K_NO3, SO4_ref
+      type(type_horizontal_dependency_id) :: id_o2, id_no3(2), id_fe3, id_D1m, id_D2m, id_Dtot, id_poro
+      type(type_dependency_id) :: id_SO4a, id_salt
+      type(type_horizontal_diagnostic_variable_id) :: id_weight(3,2)
+   contains
+      procedure :: do_bottom => redox_weights_do_bottom
+   end type
 
    ! SR3 fixed grid (jsasaki 2026-09-23; nippon-steel docs/127 s9, review round 40): the bed sulfide as dynamic
    ! pore-water inventories on a grid FIXED in absolute depth (isw_h2s_layers = 2), replacing the homogeneous G2_H2S
@@ -152,6 +164,12 @@ module ersem_benthic_sulfur_cycle
       ! Organic matter remineralization rate from H2 bacteria
       type(type_horizontal_dependency_id) :: id_remin_rate
 
+      ! jsasaki 2026-12-03: rates from H1/H2, and optional exchange with prognostic water sulfate.
+      integer :: isw_bed_redox
+      type(type_horizontal_dependency_id) :: id_redox_c_fe(2), id_redox_c_so4(2)
+      type(type_state_variable_id) :: id_SO4a_pel
+      type(type_horizontal_diagnostic_variable_id) :: id_SO4_exchange
+
       ! Diagnostic variables
       type(type_horizontal_diagnostic_variable_id) :: id_R_sulfate_red
       type(type_horizontal_diagnostic_variable_id) :: id_R_H2S_ox_ben
@@ -242,8 +260,10 @@ contains
    subroutine initialize(self, configunit)
       class(type_ersem_benthic_sulfur_cycle), intent(inout), target :: self
       integer, intent(in) :: configunit
-      integer :: ilay
+      integer :: ilay, acceptor
       character(len=16) :: lab
+      character(len=1) :: layer
+      type(type_om_redox_weights), pointer :: redox
 
       ! Set time unit to d-1 (ERSEM convention)
       self%dt = 86400._rk
@@ -412,6 +432,10 @@ contains
            'PAR half-saturation for light-driven interface oxidation (0: off)', &
            default=0.0_rk, minimum=0.0_rk)
 
+      ! jsasaki 2026-12-03: one switch supplies or removes the bacterial cascade weights.
+      call self%get_parameter(self%isw_bed_redox,'isw_bed_redox','-', &
+           'organic-matter redox cascade (0: legacy; 1: O2, NO3, Fe, SO4)',default=1,minimum=0,maximum=1)
+
       !---> jsasaki 2026-10-07: unification family D wave 2 part 2: the MUSE iron cycle (annex D rows 16-19)
       ! isw_fe = 1 adds four bed-column states (Fe2 total, Fe3, FeS, FeS2, mmol Fe/m2, mixed over the column depth) and the laws of
       ! muse/src/sed_network_c.F90 (shared module benthos_iron_laws): Fe2 + O2, FeS precipitation and dissolution
@@ -456,6 +480,8 @@ contains
          call self%get_parameter(self%fep%q10(5), 'q10_pyox', '-', 'Q10 of pyrite oxidation (Q10_pyox)', default=2.3_rk, minimum=1.0_rk)
          call self%get_parameter(self%fep%q10(6), 'q10_sfe', '-', 'Q10 of H2S + Fe(III) (Q10_sfe)', default=1.0_rk, minimum=1.0_rk)
          call self%get_parameter(self%fep%q10(7), 'q10_isd', '-', 'Q10 of FeS dissolution (Q10_isd)', default=1.0_rk, minimum=1.0_rk)
+      end if
+      if (self%isw_fe == 1 .or. self%isw_bed_redox == 1) then
          call self%get_parameter(self%fep%K_Fe3, 'K_Fe3', 'mmol/m^3 solid', 'Fe(III) half-saturation of its reduction (MUSE K_Fe3)', &
               default=5.0e4_rk, minimum=1.0e-12_rk)
          call self%get_parameter(self%fep%K_SO4, 'K_SO4', 'mmol/m^3', 'sulfate half-saturation of its reduction (MUSE K_SO4)', &
@@ -466,8 +492,10 @@ contains
               default=5.0_rk, minimum=1.0e-12_rk)
          call self%get_parameter(self%fep%Kin_Fe3, 'Kin_Fe3', 'mmol/m^3 solid', 'Fe(III) inhibition constant of sulfate reduction (MUSE Kin_Fe3)', &
               default=5.0e4_rk, minimum=1.0e-12_rk)
-         call self%get_parameter(self%SO4_ref, 'SO4_ref', 'mmol/m^3', 'pore-water sulfate (no sulfate state in ERSEM; must be positive)', &
+         call self%get_parameter(self%SO4_ref, 'SO4_ref', 'mmol/m^3', 'pore-water sulfate when there is no coupled water sulfate anomaly', &
               default=28000.0_rk, minimum=1.0e-6_rk)
+      end if
+      if (self%isw_fe == 1) then
          call self%register_state_variable(self%id_Fe2, 'Fe2', 'mmol Fe/m^2', 'Fe(II), dissolved + sorbed total, column mean', &
               initial_value=0.0_rk, minimum=0.0_rk)
          call self%register_state_variable(self%id_Fe3, 'Fe3', 'mmol Fe/m^2', 'reactive Fe(III), solid, column mean', &
@@ -553,8 +581,11 @@ contains
            'SR2: light threshold excluding interface sulfate reduction (0: off)', default=0.0_rk, minimum=0.0_rk)
       self%sr2_on = self%O2_thr_sr > 0.0_rk .or. self%NO3_thr_sr > 0.0_rk .or. self%PAR_thr_sr > 0.0_rk
       ! jsasaki 2026-10-07: unification family D wave 2 part 2: layer-1 nitrate and the porosity are also needed by the Fe laws
-      if (self%NO3_thr_sr > 0.0_rk .or. self%isw_fe == 1) call self%register_state_dependency(self%id_NO3_1, 'NO3_1', 'mmol N/m^2', &
-           'nitrate in layer 1 (SR2 exclusion, Fe laws)')
+      if (self%NO3_thr_sr > 0.0_rk .or. self%isw_fe == 1 .or. self%isw_bed_redox == 1) then
+         call self%register_state_dependency(self%id_NO3_1,'NO3_1','mmol N/m^2','nitrate in layer 1 (SR2 and redox)')
+         ! jsasaki 2026-12-03: allow the usual native nitrate column to supply layer 1 automatically.
+         if (self%isw_bed_redox == 1) call self%request_coupling(self%id_NO3_1,'K3/per_layer/n1')
+      end if
       if (self%O2_thr_sr > 0.0_rk .or. self%NO3_thr_sr > 0.0_rk .or. self%isw_fe == 1) &
            call self%register_dependency(self%id_poro, sediment_porosity)
       if (self%sr2_on) call self%register_diagnostic_variable(self%id_sr_share_1, 'sr_share_1', '-', &
@@ -788,11 +819,55 @@ contains
               'benthic alkalinity in layer 3')
       end if
 
-      ! Organic matter remineralization rate from H2 bacteria
-      ! This should be coupled to H2/fHG3c (benthic_bacteria respiration diagnostic).
-      ! fHG3c is in mg C/m^2/d; conversion to mmol C via CMass is done in do_bottom.
-      call self%register_dependency(self%id_remin_rate, 'remin_rate', 'mg C/m^2/d', &
-           'anaerobic remineralization rate in layer 3')
+      ! jsasaki 2026-12-03: in cascade mode the child sees only states and the parent sees the realized rates.
+      if (self%isw_bed_redox == 1) then
+         allocate(redox)
+         call self%add_child(redox,'om_redox',configunit=-1)
+         redox%fep = self%fep
+         redox%fe_reduction = self%isw_fe == 1 .and. self%isw_fe3red == 1
+         redox%SO4_ref = self%SO4_ref
+         call self%get_parameter(redox%K_NO3,'K_NO3_redox','mmol N/m^3', &
+              'OM nitrate respiration half-saturation (MUSE K_NO3)',default=30.0_rk,minimum=1.0e-12_rk)
+         call redox%register_dependency(redox%id_o2,'oxygen_stock','mmol O_2/m^2','bed oxygen inventory')
+         call redox%request_coupling(redox%id_o2,self%id_G2o%link)
+         call redox%register_dependency(redox%id_D1m,depth_of_bottom_interface_of_layer_1)
+         call redox%register_dependency(redox%id_D2m,depth_of_bottom_interface_of_layer_2)
+         call redox%register_dependency(redox%id_Dtot,depth_of_sediment_column)
+         call redox%register_dependency(redox%id_poro,sediment_porosity)
+         if (redox%fe_reduction) then
+            call redox%register_dependency(redox%id_fe3,'iron_stock','mmol Fe/m^2','column reactive Fe(III)')
+            call redox%request_coupling(redox%id_fe3,self%id_Fe3%link)
+         end if
+         call self%register_state_dependency(self%id_SO4a_pel,'SO4a_pel','mmol S/m^3', &
+              'sulfate anomaly in bottom water',required=.false.)
+         call redox%register_dependency(redox%id_SO4a,'sulfate_anomaly','mmol S/m^3','sulfate anomaly',required=.false.)
+         call redox%request_coupling(redox%id_SO4a,self%id_SO4a_pel%link)
+         call redox%register_dependency(redox%id_salt,standard_variables%practical_salinity)
+         call self%register_diagnostic_variable(self%id_SO4_exchange,'redox_SO4_pb_flux','mmol S/m^2/d', &
+              'net sulfate return to the external reservoir (positive towards water)',source=source_do_bottom)
+         do ilay = 1, 2
+            write(layer,'(i1)') ilay
+            call redox%register_dependency(redox%id_no3(ilay),'nitrate_stock_'//layer,'mmol N/m^2','layer nitrate inventory')
+            if (ilay == 1) then
+               call redox%request_coupling(redox%id_no3(ilay),self%id_NO3_1%link)
+            else
+               call redox%request_coupling(redox%id_no3(ilay),self%id_NO3_2%link)
+            end if
+            call self%register_dependency(self%id_redox_c_fe(ilay),'redox_Fe_C_'//layer,'mmol C/m^2/d', &
+                 'organic carbon respired on Fe(III)')
+            call self%request_coupling(self%id_redox_c_fe(ilay),'H'//layer//'/redox_C_Fe3')
+            call self%register_dependency(self%id_redox_c_so4(ilay),'redox_SO4_C_'//layer,'mmol C/m^2/d', &
+                 'organic carbon respired on sulfate')
+            call self%request_coupling(self%id_redox_c_so4(ilay),'H'//layer//'/redox_C_SO4')
+            do acceptor = 1, 3
+               call redox%register_diagnostic_variable(redox%id_weight(acceptor,ilay), &
+                    redox_acceptor(acceptor)//'_'//layer,'-','anaerobic respiration weight', &
+                    standard_variable=sediment_redox_weight(acceptor,ilay),domain=domain_bottom,source=source_do_bottom)
+            end do
+         end do
+      end if
+      call self%register_dependency(self%id_remin_rate,'remin_rate','mg C/m^2/d','legacy anaerobic remineralization', &
+           required=self%isw_bed_redox == 0)
 
       ! Diagnostic variables
       call self%register_diagnostic_variable(self%id_R_sulfate_red, 'R_sulfate_red', &
@@ -844,6 +919,8 @@ contains
       real(rk) :: par, f_par
       real(rk) :: ETW_s, fT_hs, fT_s0   ! jsasaki 2026-10-07: unification family D
       real(rk) :: share_1, poro, NO3_1, f_ex
+      ! jsasaki 2026-12-03: realized sulfate rates and net sulfate exchange with water.
+      real(rk) :: sulfate_c(2), sr_1, sr_deep, sulfate_exchange
       real(rk), allocatable :: mh(:), fr(:, :), ov(:, :)
       integer  :: kbox
       real(rk) :: Dtot, hl(3), kl(3), Slay(3), Pl1, Pl3, Sj, sumS, tD1, tD2, yday
@@ -900,7 +977,10 @@ contains
          _GET_HORIZONTAL_(self%id_D2m, D2m)
 
          ! Get remineralization rate from H2 bacteria
-         _GET_HORIZONTAL_(self%id_remin_rate, remin_rate)
+         remin_rate = 0.0_rk
+         if (self%isw_bed_redox == 0) then
+            _GET_HORIZONTAL_(self%id_remin_rate, remin_rate)
+         end if
 
          ! Get bottom cell thickness for pelagic exchange conversion (m)
          _GET_(self%id_h_bottom, h_bottom)
@@ -936,7 +1016,7 @@ contains
 
          ! SR2: the layer-1 share (legacy: the constant p_sr_1)
          share_1 = self%p_sr_1
-         if (self%sr2_on) then
+         if (self%sr2_on .and. self%isw_bed_redox == 0) then
             f_ex = 1.0_rk
             if (self%O2_thr_sr > 0.0_rk .or. self%NO3_thr_sr > 0.0_rk) then
                _GET_HORIZONTAL_(self%id_poro, poro)
@@ -960,6 +1040,22 @@ contains
             end if
             share_1 = self%p_sr_1 * min(1.0_rk, max(0.0_rk, f_ex))
             _SET_HORIZONTAL_DIAGNOSTIC_(self%id_sr_share_1, share_1)
+         end if
+
+         ! jsasaki 2026-12-03: H1 produces sulfide in layer 1; H2 uses the native deep source.
+         sr_1 = share_1 * R_sulfate_red
+         sr_deep = (1.0_rk - share_1) * R_sulfate_red
+         if (self%isw_bed_redox == 1) then
+            _GET_HORIZONTAL_(self%id_redox_c_so4(1),sulfate_c(1))
+            _GET_HORIZONTAL_(self%id_redox_c_so4(2),sulfate_c(2))
+            sr_1 = 0.5_rk*sulfate_c(1)
+            sr_deep = 0.5_rk*sulfate_c(2)
+            R_sulfate_red = sr_1 + sr_deep
+            if (self%sr2_on) then
+               share_1 = 0.0_rk
+               if (R_sulfate_red > 0.0_rk) share_1 = sr_1/R_sulfate_red
+               _SET_HORIZONTAL_DIAGNOSTIC_(self%id_sr_share_1,share_1)
+            end if
          end if
 
          ! ============================================================
@@ -1133,9 +1229,17 @@ contains
             FeS2_b = max(0.0_rk, FeS2_t) / Dtot_fe
             ! review round 1 #1, #2: the layer thicknesses are the true ones (they sum to Dtot); only the DENOMINATOR of a
             ! concentration is floored (hc, as the legacy code floors D1m at 0.1 mm), the reaction volume is not enlarged
-            if (.not. (D1m >= 0.0_rk .and. D2m >= D1m .and. Dtot_fe >= D2m)) &
-               call self%fatal_error('do_bottom', 'isw_fe: layer interfaces must satisfy 0 <= D1m <= D2m <= Dtot')
-            hl_fe = (/ D1m, D2m - D1m, Dtot_fe - D2m /)
+            ! jsasaki 2026-12-03: the native O2 and nitrate interfaces relax independently.
+            ! A crossed interface collapses that reaction layer, while the positive volumes sum to Dtot.
+            if (self%isw_bed_redox == 1) then
+               hl_fe(1) = min(Dtot_fe,max(0.0_rk,D1m))
+               hl_fe(2) = min(Dtot_fe,max(hl_fe(1),D2m)) - hl_fe(1)
+               hl_fe(3) = Dtot_fe - hl_fe(1) - hl_fe(2)
+            else
+               if (.not. (D1m >= 0.0_rk .and. D2m >= D1m .and. Dtot_fe >= D2m)) &
+                  call self%fatal_error('do_bottom','isw_fe: layer interfaces must satisfy 0 <= D1m <= D2m <= Dtot')
+               hl_fe = [D1m,D2m-D1m,Dtot_fe-D2m]
+            end if
             hc_fe = max(hl_fe, 0.0001_rk)
             S0_l = (/ S0_1, S0_2f, S0_3 /)
             qH2S_l = 0.0_rk; qO2_l = 0.0_rk; qNO3_l = 0.0_rk; S0b = 0.0_rk
@@ -1168,24 +1272,37 @@ contains
             R_ox_to_S0 = R_H2S_ox_1 - R_ox_direct
             R_S0_ox_1 = r12_fe * hl_fe(1)
             R_FeS_1 = 0.0_rk; R_FeS_2 = 0.0_rk; R_FeS_3 = 0.0_rk; R_FeS_ben = 0.0_rk
-            ! the Fe(III) branch of the anaerobic carbon flux (sulfate reduction placements: layer-1 share and layer 3)
-            Cflux = remin_rate / CMass
-            qFe3_s = Fe3_b / (1.0_rk - poro)
-            sh_fe = 0.0_rk
-            if (self%isw_fe3red == 1) then
-               sh_fe(1) = fe3_share(self%fep, qFe3_s, self%SO4_ref, qO2_l(1), qNO3_l(1))
-               sh_fe(2) = fe3_share(self%fep, qFe3_s, self%SO4_ref, 0.0_rk, 0.0_rk)
+            ! jsasaki 2026-12-03: in cascade mode these extents have already been partitioned upstream.
+            if (self%isw_bed_redox == 1) then
+               _GET_HORIZONTAL_(self%id_redox_c_fe(1),xC1)
+               _GET_HORIZONTAL_(self%id_redox_c_fe(2),xC3)
+               qFe3_s = Fe3_b / (1.0_rk - poro)
+               sh_fe = 0.0_rk
+               if (xC1 + sulfate_c(1) > 0.0_rk) sh_fe(1) = xC1/(xC1 + sulfate_c(1))
+               if (xC3 + sulfate_c(2) > 0.0_rk) sh_fe(2) = xC3/(xC3 + sulfate_c(2))
+            else
+               ! the Fe(III) branch of the anaerobic carbon flux (sulfate reduction placements: layer-1 share and layer 3)
+               Cflux = remin_rate / CMass
+               qFe3_s = Fe3_b / (1.0_rk - poro)
+               sh_fe = 0.0_rk
+               if (self%isw_fe3red == 1) then
+                  sh_fe(1) = fe3_share(self%fep, qFe3_s, self%SO4_ref, qO2_l(1), qNO3_l(1))
+                  sh_fe(2) = fe3_share(self%fep, qFe3_s, self%SO4_ref, 0.0_rk, 0.0_rk)
+               end if
+               xC1 = share_1 * Cflux * sh_fe(1)
+               xC3 = (1.0_rk - share_1) * Cflux * sh_fe(2)
+               if (.not. hl_fe(1) > 0.0_rk) xC1 = 0.0_rk     ! a collapsed layer carries no Fe(III) reduction
+               if (.not. hl_fe(3) > 0.0_rk) xC3 = 0.0_rk
             end if
-            xC1 = share_1 * Cflux * sh_fe(1)
-            xC3 = (1.0_rk - share_1) * Cflux * sh_fe(2)
-            if (.not. hl_fe(1) > 0.0_rk) xC1 = 0.0_rk     ! a collapsed layer carries no Fe(III) reduction
-            if (.not. hl_fe(3) > 0.0_rk) xC3 = 0.0_rk
          end if
          !<--- jsasaki 2026-10-07
 
          ! ============================================================
          ! Set ODEs
          ! ============================================================
+         ! jsasaki 2026-12-03: negative sulfate uptake; oxidation returns sulfate to the same reservoir.
+         if (self%isw_bed_redox == 1) &
+            sulfate_exchange = R_ox_direct + R_S0_ox_1 + R_S0_NO3_ox - R_sulfate_red
          ! Layer 3: H2S production from sulfate reduction, loss from FeS burial.
          ! A p_sr_1 fraction of the production is delivered at the interface
          ! (Layer 1) instead - see the p_sr_1 parameter note (docs/14).
@@ -1196,8 +1313,8 @@ contains
             ! jsasaki 2026-10-07: unification family D: H2S oxidation sink constant carries fT_hs
             kl = (/ self%K_H2S_ox * f_O2 * fT_hs + self%K_FeS_ben * 0.1_rk, self%K_H2S_NO3_ox * f_NO3 + self%K_FeS_ben * 0.5_rk, &
                     self%K_FeS_ben /)
-            Pl1 = share_1 * R_sulfate_red
-            Pl3 = (1.0_rk - share_1) * R_sulfate_red
+            Pl1 = sr_1
+            Pl3 = sr_deep
             if (self%h2s_test) then          ! frozen-coefficient operator test: the cell ODE only
                kl = self%t_k
                Pl1 = self%t_P1
@@ -1236,13 +1353,13 @@ contains
             _SET_HORIZONTAL_DIAGNOSTIC_(self%id_k_h2s(1), kl(1))
             _SET_HORIZONTAL_DIAGNOSTIC_(self%id_k_h2s(2), kl(2))
             _SET_HORIZONTAL_DIAGNOSTIC_(self%id_k_h2s(3), kl(3))
-            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_P_h2s_1, share_1 * R_sulfate_red)
-            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_P_h2s_3, (1.0_rk - share_1) * R_sulfate_red)
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_P_h2s_1, sr_1)
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_P_h2s_3, sr_deep)
          else
-            _SET_BOTTOM_ODE_(self%id_H2S_3, (1.0_rk - share_1) * R_sulfate_red - R_FeS_3)
+            _SET_BOTTOM_ODE_(self%id_H2S_3, sr_deep - R_FeS_3)
          end if
          if (self%isw_ledger == 1 .and. self%isw_h2s_layers == 0) then
-            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_srfes_H2S_3, (1.0_rk - share_1) * R_sulfate_red - R_FeS_3)
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_srfes_H2S_3, sr_deep - R_FeS_3)
          end if
 
          ! Layer 2: H2S consumption by NO3 oxidation and FeS precipitation
@@ -1309,9 +1426,9 @@ contains
          ! Layer 1: H2S delivery from interface sulfate reduction (p_sr_1),
          !          consumption by oxidation and FeS precipitation,
          !          S0 production from H2S oxidation, loss from oxidation and burial
-         if (self%isw_h2s_layers == 0) _SET_BOTTOM_ODE_(self%id_H2S_1, share_1 * R_sulfate_red - R_H2S_ox_1 - R_FeS_1)
+         if (self%isw_h2s_layers == 0) _SET_BOTTOM_ODE_(self%id_H2S_1, sr_1 - R_H2S_ox_1 - R_FeS_1)
          if (self%isw_ledger == 1 .and. self%isw_h2s_layers == 0) then
-            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_srox_H2S_1, share_1 * R_sulfate_red - R_H2S_ox_1 - R_FeS_1)
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_srox_H2S_1, sr_1 - R_H2S_ox_1 - R_FeS_1)
          end if
          if (self%isw_S0_solid == 1) then
             _SET_BOTTOM_ODE_(self%id_S0s,  R_ox_to_S0 - R_S0_ox_1 - R_S0_burial)
@@ -1332,9 +1449,9 @@ contains
          ! Alkalinity, layer 1: interface sulfate reduction +2 TA per mol H2S;
          ! S0 + 1.5 O2 + H2O -> SO4^2- + 2H+ => -2 TA per mol S0
          if (.not.legacy_ersem_compatibility) &
-            _SET_BOTTOM_ODE_(self%id_benTA, 2.0_rk * share_1 * R_sulfate_red - 2.0_rk * R_S0_ox_1 - 2.0_rk * R_ox_direct)
+            _SET_BOTTOM_ODE_(self%id_benTA, 2.0_rk * sr_1 - 2.0_rk * R_S0_ox_1 - 2.0_rk * R_ox_direct)
          if (self%isw_ledger == 1 .and. .not.legacy_ersem_compatibility) then
-            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_srox_benTA, 2.0_rk * share_1 * R_sulfate_red - 2.0_rk * R_S0_ox_1 - 2.0_rk * R_ox_direct)
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_srox_benTA, 2.0_rk * sr_1 - 2.0_rk * R_S0_ox_1 - 2.0_rk * R_ox_direct)
          end if
          if (self%isw_acid_diag == 1) then
             _SET_HORIZONTAL_DIAGNOSTIC_(self%id_acid_1, 2.0_rk * R_S0_ox_1 + 2.0_rk * R_ox_direct)
@@ -1343,9 +1460,9 @@ contains
          ! Layer 3: sulfate reduction produces +2 TA per mol H2S
          ! SO4^2- + 2C_org -> H2S + 2HCO3- (net +2 mEq per mol H2S)
          if (.not.legacy_ersem_compatibility) &
-            _SET_BOTTOM_ODE_(self%id_benTA3, 2.0_rk * (1.0_rk - share_1) * R_sulfate_red)
+            _SET_BOTTOM_ODE_(self%id_benTA3, 2.0_rk * sr_deep)
          if (self%isw_ledger == 1 .and. .not.legacy_ersem_compatibility) then
-            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_sr3_benTA3, 2.0_rk * (1.0_rk - share_1) * R_sulfate_red)
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_sr3_benTA3, 2.0_rk * sr_deep)
          end if
 
          ! Pelagic: H2S removal by oxic barrier oxidation and FeS scavenging
@@ -1396,14 +1513,20 @@ contains
                dFeS = dFeS + sum(sm(sFeS, 1:7) * rl(1:7, ilay_fe))
                dFeS2 = dFeS2 + sum(sm(sFeS2, 1:7) * rl(1:7, ilay_fe))
             end do
-            ! Fe(III) reduction replaces part of the sulfate reduction (layer 1: xC1, layer 3: xC3)
-            dH2S(1) = dH2S(1) - self%K_H2S_prod * xC1
-            dH2S(3) = dH2S(3) - self%K_H2S_prod * xC3
-            dTA(1) = dTA(1) + (sm(sTA, jFE3RED) - 2.0_rk * self%K_H2S_prod) * xC1
-            dTA(3) = dTA(3) + (sm(sTA, jFE3RED) - 2.0_rk * self%K_H2S_prod) * xC3
+            ! jsasaki 2026-12-03: the explicit sulfate extent already excludes carbon respired on Fe(III).
+            if (self%isw_bed_redox == 1) then
+               dTA(1) = dTA(1) + sm(sTA,jFE3RED)*xC1
+               dTA(3) = dTA(3) + sm(sTA,jFE3RED)*xC3
+               sulfate_exchange = sulfate_exchange + sum(rl(jFESOX,:)) + 2.0_rk*sum(rl(jPYOX,:))
+            else
+               dH2S(1) = dH2S(1) - self%K_H2S_prod*xC1
+               dH2S(3) = dH2S(3) - self%K_H2S_prod*xC3
+               dTA(1) = dTA(1) + (sm(sTA,jFE3RED) - 2.0_rk*self%K_H2S_prod)*xC1
+               dTA(3) = dTA(3) + (sm(sTA,jFE3RED) - 2.0_rk*self%K_H2S_prod)*xC3
+               R_sulfate_red = R_sulfate_red - self%K_H2S_prod*(xC1 + xC3)
+            end if
             dFe3 = dFe3 + sm(sFe3, jFE3RED) * (xC1 + xC3)
             dFe2 = dFe2 + sm(sFe2, jFE3RED) * (xC1 + xC3)
-            R_sulfate_red = R_sulfate_red - self%K_H2S_prod * (xC1 + xC3)   ! review round 1 #12: the diagnostic is the net sulfate reduction
             _SET_BOTTOM_ODE_(self%id_Fe2, dFe2)
             _SET_BOTTOM_ODE_(self%id_Fe3, dFe3)
             _SET_BOTTOM_ODE_(self%id_FeS, dFeS)
@@ -1475,6 +1598,11 @@ contains
          end if
          !<--- jsasaki 2026-10-07
 
+         if (self%isw_bed_redox == 1) then
+            if (_AVAILABLE_(self%id_SO4a_pel)) _SET_BOTTOM_EXCHANGE_(self%id_SO4a_pel,sulfate_exchange)
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_SO4_exchange,sulfate_exchange)
+         end if
+
          ! Set diagnostics
          _SET_HORIZONTAL_DIAGNOSTIC_(self%id_R_sulfate_red, R_sulfate_red)
          _SET_HORIZONTAL_DIAGNOSTIC_(self%id_R_H2S_ox_ben, R_H2S_ox_1)
@@ -1492,11 +1620,15 @@ contains
          ! code wrote to layer 3; R_sulfate_red recomputed from remin_rate because the diagnostic above is the net value)
          if (self%isw_alloc == 1) then
             x_alloc = (1.0_rk - share_1) * self%K_H2S_prod * remin_rate / CMass
+            if (self%isw_bed_redox == 1) x_alloc = sr_deep
             _SET_BOTTOM_ODE_(self%id_H2S_3, -x_alloc)
             _SET_BOTTOM_ODE_(self%id_H2S_2, x_alloc)
             _SET_BOTTOM_ODE_(self%id_benTA3, -2.0_rk * x_alloc)
             _SET_BOTTOM_ODE_(self%id_benTA2, 2.0_rk * x_alloc)
-            if (self%isw_fe == 1) then
+            if (self%isw_fe == 1 .and. self%isw_bed_redox == 1) then
+               _SET_BOTTOM_ODE_(self%id_benTA3,-sm(sTA,jFE3RED)*xC3)
+               _SET_BOTTOM_ODE_(self%id_benTA2, sm(sTA,jFE3RED)*xC3)
+            else if (self%isw_fe == 1) then
                _SET_BOTTOM_ODE_(self%id_H2S_3, self%K_H2S_prod * xC3)
                _SET_BOTTOM_ODE_(self%id_H2S_2, -self%K_H2S_prod * xC3)
                _SET_BOTTOM_ODE_(self%id_benTA3, -(sm(sTA, jFE3RED) - 2.0_rk * self%K_H2S_prod) * xC3)
@@ -1508,6 +1640,54 @@ contains
       _HORIZONTAL_LOOP_END_
 
    end subroutine do_bottom
+
+   ! jsasaki 2026-12-03: MUSE anaerobic weights, normalized only when their sum exceeds one.
+   subroutine redox_weights_do_bottom(self, _ARGUMENTS_DO_BOTTOM_)
+      class(type_om_redox_weights), intent(in) :: self
+      _DECLARE_ARGUMENTS_DO_BOTTOM_
+      real(rk) :: d1, d2, depth, poro, o2, no3, fe3, so4, salt, anomaly
+      real(rk) :: h(2), qO2(2), inO2, inNO3, inFe, fSO4, fFeS, fe_share, weight(3)
+      integer :: layer, acceptor
+
+      _HORIZONTAL_LOOP_BEGIN_
+         _GET_HORIZONTAL_(self%id_D1m,d1)
+         _GET_HORIZONTAL_(self%id_D2m,d2)
+         _GET_HORIZONTAL_(self%id_Dtot,depth)
+         _GET_HORIZONTAL_(self%id_poro,poro)
+         _GET_HORIZONTAL_(self%id_o2,o2)
+         h = max([d1,d2-d1],0.0001_rk)
+         qO2 = [max(o2,0.0_rk)/(poro*h(1)),0.0_rk]
+         fe3 = 0.0_rk
+         if (self%fe_reduction) then
+            _GET_HORIZONTAL_(self%id_fe3,fe3)
+            fe3 = max(fe3,0.0_rk)/((1.0_rk-poro)*depth)
+         end if
+         so4 = self%SO4_ref
+         if (_AVAILABLE_(self%id_SO4a)) then
+            _GET_(self%id_SO4a,anomaly)
+            _GET_(self%id_salt,salt)
+            so4 = max(0.0_rk,28240.0_rk*salt/35.0_rk*1.025_rk + anomaly)
+         end if
+         fSO4 = so4/(self%fep%K_SO4 + so4)
+         inFe = self%fep%Kin_Fe3/(self%fep%Kin_Fe3 + fe3)
+         do layer = 1, 2
+            _GET_HORIZONTAL_(self%id_no3(layer),no3)
+            no3 = max(no3,0.0_rk)/(poro*h(layer))
+            inO2 = self%fep%Kin_O2/(self%fep%Kin_O2 + qO2(layer))
+            inNO3 = self%fep%Kin_NO3/(self%fep%Kin_NO3 + no3)
+            weight(redox_no3) = no3/(self%K_NO3 + no3)*inO2
+            ! Use the shared MUSE Fe:sulfate partition on their combined available weight.
+            fFeS = (fe3/(self%fep%K_Fe3 + fe3) + fSO4*inFe)*inO2*inNO3
+            fe_share = fe3_share(self%fep,fe3,so4,qO2(layer),no3)
+            weight(redox_fe) = fFeS*fe_share
+            weight(redox_so4) = fFeS*(1.0_rk - fe_share)
+            weight = weight/max(1.0_rk,sum(weight))
+            do acceptor = 1, 3
+               _SET_HORIZONTAL_DIAGNOSTIC_(self%id_weight(acceptor,layer),weight(acceptor))
+            end do
+         end do
+      _HORIZONTAL_LOOP_END_
+   end subroutine redox_weights_do_bottom
 
    subroutine register_h2s_grid(self)
       class(type_ersem_benthic_sulfur_cycle), intent(inout), target :: self
