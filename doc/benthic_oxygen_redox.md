@@ -40,7 +40,9 @@ nitrification, H1 and fauna and the zooplankton `o2lim_*` parameters (no default
 Review (gpt-astra, `TB-FVCOM/box-ersem/reviews/ersem_o2/t45_astra_final.md`): the equations conserve mass (nitrification
 NH4 -J, NO3 +J, O2 -2J; H1/fauna C, DIC and O2 from one realized rate; G2 exchange equal and opposite) and each sink
 vanishes at zero O2; two default-scoping defects (G3/K columns and H2 inheriting the switch) were fixed as above; the
-rollback note was added. Recorded outside the commit: Z4 overwintering releases DIC without an O2 debit.
+rollback note was added. Round 2 (`reviews/ersem_o2/t45r2_astra_final.md`, commit 0343a5b): PASS for the equations and
+defaults; the rollback text was split into the bed and plankton cases. Recorded outside the commit: Z4 overwintering
+releases DIC without an O2 debit (an obvious bug, to be fixed).
 
 Known remaining items: mesozooplankton overwintering produces DIC without an O2 debit; explicit time stepping can still
 clip transiently; H2 `p_sulf: 1` (sulfate respiration instead of the K6 debt) removes the double O2 debit but also stops
