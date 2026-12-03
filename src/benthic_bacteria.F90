@@ -278,8 +278,10 @@ contains
 
       ! jsasaki 2026-12-03: optional limitation by actual layer-1 oxygen inventory
       ! jsasaki 2026-12-03: owner: the O2 limitation is the fundamental fix of the O2 negativity (box-ersem docs/o2_limitation_t45.md), so it is ON by default; 0 restores the legacy behaviour
+      ! jsasaki 2026-12-03: astra review t45 #2: ON by default only for aerobic bacteria (hO2 or hO2resp > 0); anaerobic H2 defaults to 0
       call self%get_parameter(self%isw_bed_o2lim,'isw_bed_o2lim','-', &
-         'layer-1 oxygen limitation (0: off, 1: on)',default=1,minimum=0,maximum=1)
+         'layer-1 oxygen limitation (0: off, 1: on)', &
+         default=merge(1, 0, self%hO2 > 0.0_rk .or. self%hO2resp > 0.0_rk),minimum=0,maximum=1)
       if (self%isw_bed_o2lim == 1) then
          call self%get_parameter(self%o2_bed_half,'o2_bed_half','mmol O_2/m^3', &
             'half-saturation for the layer-1 oxygen factor',default=1.0_rk)

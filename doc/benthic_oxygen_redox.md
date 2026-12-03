@@ -26,8 +26,19 @@ behaviour is kept only behind explicit keys.
 | `benthic_column_dissolved_matter` (`G2`) | `isw_o2_supply` (1), `o2_supply_half` (1.0) | the water-side O2 draw vanishes smoothly as bottom-water O2 -> 0; water and bed receive equal and opposite transfers | demand not met by the supply is not drawn |
 | `primary_producer`, `microzooplankton`, `mesozooplankton` | `isw_o2lim` (1; switch from 2026-11-22) | rest respiration (zooplankton also feeding and mortality) limited by water O2 | producers: unmet part to lysis; zooplankton: see the module notes |
 
-Legacy: set each key to 0. With the defaults ON a configuration must supply the `o2_bed` coupling of the three benthic
-modules and the zooplankton `o2lim_*` parameters (no defaults).
+Scoped defaults (astra review t45, 2026-12-03): `isw_o2_supply` defaults to 1 only for the layer-1 oxygen column
+(`composition: o`, `last_layer: 1`, i.e. G2) and to 0 for every other dissolved column; `isw_bed_o2lim` of
+`benthic_bacteria` defaults to 1 only for aerobic bacteria (`hO2` or `hO2resp` > 0, i.e. H1) and to 0 for H2.
+
+Legacy (complete rollback): set each key to 0 **and remove** the then-unused entries `o2_bed_half`, `o2_supply_half` and
+the `o2_bed` coupling (FABM rejects unused YAML entries); keep the plankton `isw_o2lim` keys explicit and the same H2
+`p_sulf` when comparing with older runs. With the defaults ON a configuration must supply the `o2_bed` coupling of
+nitrification, H1 and fauna and the zooplankton `o2lim_*` parameters (no defaults).
+
+Review (gpt-astra, `TB-FVCOM/box-ersem/reviews/ersem_o2/t45_astra_final.md`): the equations conserve mass (nitrification
+NH4 -J, NO3 +J, O2 -2J; H1/fauna C, DIC and O2 from one realized rate; G2 exchange equal and opposite) and each sink
+vanishes at zero O2; two default-scoping defects (G3/K columns and H2 inheriting the switch) were fixed as above; the
+rollback note was added. Recorded outside the commit: Z4 overwintering releases DIC without an O2 debit.
 
 Known remaining items: mesozooplankton overwintering produces DIC without an O2 debit; explicit time stepping can still
 clip transiently; H2 `p_sulf: 1` (sulfate respiration instead of the K6 debt) removes the double O2 debit but also stops

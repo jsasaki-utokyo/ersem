@@ -121,8 +121,10 @@ contains
 
       ! jsasaki 2026-12-03: use a separate, positive uptake scale for the oxic layer
       ! jsasaki 2026-12-03: owner: the O2 limitation is the fundamental fix of the O2 negativity (box-ersem docs/o2_limitation_t45.md), so it is ON by default; 0 restores the legacy behaviour
+      ! jsasaki 2026-12-03: astra review t45 #1: ON by default only for the layer-1 oxygen column (G2); other columns default to 0
       call self%get_parameter(self%isw_o2_supply,'isw_o2_supply','-', &
-         'conservative layer-1 oxygen supply limit (0: off, 1: on)',default=1,minimum=0,maximum=1)
+         'conservative layer-1 oxygen supply limit (0: off, 1: on)', &
+         default=merge(1, 0, composition == 'o' .and. self%last_layer == 1),minimum=0,maximum=1)
       if (self%isw_o2_supply == 1) then
          if (composition /= 'o' .or. self%last_layer /= 1) &
             call self%fatal_error('initialize','isw_o2_supply requires composition o and last_layer 1')
