@@ -86,3 +86,11 @@ The REDOX configuration can select the legacy pathways by changing only `isw_bed
 accept the optional `SO4a_pel` coupling and publish `redox_SO4_pb_flux`. Legacy mode reports zero exchange.
 See TB-FVCOM `box-ersem/reviews/ersem_o2/t46_astra_final.md` for the review and
 `box-ersem/scratch/fabm_build/muse26/t46b_fix.patch` for the fixes.
+
+Review round 2 (gpt-astra, `TB-FVCOM/box-ersem/reviews/ersem_o2/t46r2_astra_final.md`, commits e7c26c5 + e9c73dd):
+**PASS** on the Tokyo Bay REDOX2 configuration. Per mol C: aerobic 1 O2 (alkalinity 0); nitrate 0.509554 NO3-N at
+pdenit 0.05 (0.025478 N2-N + 0.484076 NH4-N, +0.993631 eq); iron 4 Fe(III) -> 4 Fe(II) (+8 eq); sulfate 0.5 SO4-S -> 0.5
+sulfide-S (+1 eq). 69-hour residuals of C, N-electron, Fe and S below 2e-13 mmol/m2; bacterial O2 debit equals aerobic C;
+K6 debit zero; MUSE weights reproduced within 2.8e-16 over 480 records; in all 64 crossed-interface records layer-2
+nitrate and H2 uptake are zero. Remaining qualifications: the box configuration routes bed alkalinity to `zero_hz`
+(no prognostic bed alkalinity budget), and the host clipped G2 O2 69 times (2.98e6 mmol) in the 69-hour check.
