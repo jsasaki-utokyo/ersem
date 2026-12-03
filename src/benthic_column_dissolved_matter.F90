@@ -73,6 +73,10 @@ module ersem_benthic_column_dissolved_matter
       real(rk) :: ads(nlayers)
       integer :: last_layer
       type (type_single_constituent_estimates),allocatable :: constituents(:)
+      ! jsasaki 2026-12-03: compute the G2 budget from the state before the reaction sources.
+      logical :: shared_o2_budget = .false.
+      type(type_global_dependency_id) :: id_hstep
+      type(type_horizontal_diagnostic_variable_id) :: id_o2_budget
    contains
       procedure :: do_bottom => dissolved_matter_per_layer_do_bottom
    end type
@@ -84,7 +88,7 @@ contains
       integer,                                           intent(in)           :: configunit
 
       character(len=10) :: composition
-      integer           :: ilayer, iconstituent
+      integer           :: ilayer, iconstituent, isw_shared_o2_budget
       character(len=16) :: index
       real(rk)          :: c0
       type (type_horizontal_standard_variable) :: standard_variable
@@ -197,6 +201,20 @@ contains
       call self%add_child(profile,'per_layer',configunit=-1)
       profile%ads = self%ads
       profile%last_layer = self%last_layer
+
+      ! jsasaki 2026-12-03: only the layer-1 oxygen column provides a G2 budget.
+      if (composition == 'o' .and. self%last_layer == 1) then
+         call self%get_parameter(isw_shared_o2_budget,'isw_shared_o2_budget','-', &
+            'share the layer-1 oxygen inventory in finite host steps (0: T48, 1: shared)', &
+            default=1,minimum=0,maximum=1)
+         profile%shared_o2_budget = isw_shared_o2_budget == 1
+         if (profile%shared_o2_budget) then
+            call profile%register_global_dependency(profile%id_hstep,box_step_length,required=.false.)
+            call profile%register_diagnostic_variable(profile%id_o2_budget,'o2_budget','mmol O_2/m^2/d', &
+               'starting bed oxygen budget per trial day (-1 at instantaneous rates)', &
+               standard_variable=bed_o2_budget,domain=domain_bottom,source=source_do_bottom)
+         end if
+      end if
 
       ! Create constituent-specific variables.
       allocate(self%constituents(len_trim(composition)))
@@ -863,6 +881,16 @@ contains
       real(rk) :: c_int
       real(rk) :: pwconc
       real(rk) :: d(nlayers),poro
+      real(rk) :: step_days, o2_budget
+
+      ! jsasaki 2026-12-03: hosts without a positive trial length use the instantaneous kinetic laws.
+      step_days = 0.0_rk
+      if (self%shared_o2_budget) then
+         if (self%id_hstep%global_index /= -1) then
+            _GET_GLOBAL_(self%id_hstep,step_days)
+            step_days = step_days / 86400.0_rk
+         end if
+      end if
 
       _HORIZONTAL_LOOP_BEGIN_
 
@@ -879,6 +907,12 @@ contains
          do iconstituent=1,size(self%constituents)
             ! Get depth-integrated concentration.
             _GET_HORIZONTAL_(self%constituents(iconstituent)%id_int,c_int)
+
+            if (self%shared_o2_budget) then
+               o2_budget = -1.0_rk
+               if (step_days > 0.0_rk) o2_budget = bed_o2_stock_fraction * max(0.0_rk,c_int) / step_days
+               _SET_HORIZONTAL_DIAGNOSTIC_(self%id_o2_budget,o2_budget)
+            end if
 
             if (self%last_layer/=nlayers) then
                ! Vertically homogeneous in top layers, quadratically decreasing in last layer (zero concentration at bottom interface)

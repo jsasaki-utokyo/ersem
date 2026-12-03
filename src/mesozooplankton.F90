@@ -56,6 +56,9 @@ module ersem_mesozooplankton
       real(rk) :: Minprey,repw,mort
       !---> jsasaki 2026-11-22: O2 limitation of feeding, rest respiration and mortality (box-ersem docs/plankton_o2_limitation.md 5.2)
       integer  :: isw_o2lim
+      ! jsasaki 2026-12-03: charge oxygen for overwintering respiration.
+      integer :: isw_winter_o2
+      type(type_diagnostic_variable_id) :: id_ledger_winter_O2o, id_ledger_winter_biomass
       real(rk) :: o2lim_rl, o2lim_Kresp, o2lim_Kfeed, o2lim_Kmort, o2lim_n, o2lim_sdm
       type (type_diagnostic_variable_id) :: id_o2lim_Fr, id_o2lim_g, id_o2lim_mort
       !<--- jsasaki 2026-11-22
@@ -132,6 +135,10 @@ contains
       call self%get_parameter(self%qnc,    'qnc',    'mmol N/mg C','nitrogen to carbon ratio')
       call self%get_parameter(self%Minprey,'Minprey','mg C/m^2',   'food threshold for overwintering state')
       call self%get_parameter(self%repw,   'repw',   '1/d',        'specific overwintering respiration')
+      ! jsasaki 2026-12-03: retain the 2013 overwintering respiration only when requested.
+      call self%get_parameter(self%isw_winter_o2,'isw_winter_o2','-', &
+         'oxygen debit for overwintering respiration (0: legacy, 1: charge oxygen)', &
+         default=1,minimum=0,maximum=1)
       call self%get_parameter(self%mort,   'mort',   '1/d',        'specific overwintering mortality')
 
       call self%get_parameter(self%R1R2,   'R1R2','-','labile fraction of produced dissolved organic carbon')
@@ -287,7 +294,7 @@ contains
       ! The feeding-state counters (gutcal, resp, excess) are written 0 while
       ! overwintering and the overwintering counters (winter) are written 0
       ! while feeding; gutcal is also 0 when no calcite pool is coupled.
-      ! Overwintering respiration writes DIC but no oxygen term (as coded).
+      ! jsasaki 2026-12-03: overwintering tracks its own oxygen debit and biomass loss.
       call self%get_parameter(self%isw_ledger, 'isw_ledger', '', &
            'ledger counters: diagnostics of the source terms applied (0: off, 1: on)', &
            default=0, minimum=0, maximum=1)
@@ -308,6 +315,10 @@ contains
               'ledger: excretion of excess phosphorus (feeding) -> phosphate', source=source_do)
          call self%register_diagnostic_variable(self%id_ledger_excess_TA, 'ledger_excess_TA', 'mmol/m^3/d', &
               'ledger: excretion of excess nitrogen and phosphorus (feeding) -> alkalinity', source=source_do)
+         call self%register_diagnostic_variable(self%id_ledger_winter_O2o,'ledger_winter_O2o','mmol O_2/m^3/d', &
+              'ledger: overwintering respiration -> oxygen',source=source_do)
+         call self%register_diagnostic_variable(self%id_ledger_winter_biomass,'ledger_winter_biomass','mg C/m^3/d', &
+              'ledger: carbon lost from biomass to overwintering respiration',source=source_do)
          call self%register_diagnostic_variable(self%id_ledger_winter_O3c, 'ledger_winter_O3c', 'mmol C/m^3/d', &
               'ledger: overwintering respiration -> dissolved inorganic carbon', source=source_do)
          call self%register_diagnostic_variable(self%id_ledger_winter_N4n, 'ledger_winter_N4n', 'mmol N/m^3/d', &
@@ -337,7 +348,7 @@ contains
       real(rk) :: sd,rd
       real(rk) :: ineff
       real(rk) :: rrs,rra
-      real(rk) :: fZIO3c
+      real(rk) :: fZIO3c, winter_o2
       real(rk) :: ret,fZIRDc,fZIRPc
       real(rk) :: fZIRIp,fZIRDp,fZIRPp
       real(rk) :: fZIRIn,fZIRDn,fZIRPn
@@ -583,6 +594,8 @@ contains
                _SET_DIAGNOSTIC_(self%id_ledger_excess_N1p, excess_p)
                _SET_DIAGNOSTIC_(self%id_ledger_excess_TA, excess_n-excess_p)
                ! not overwintering: the overwintering terms are not applied
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_O2o, 0.0_rk)
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_biomass, 0.0_rk)
                _SET_DIAGNOSTIC_(self%id_ledger_winter_O3c, 0.0_rk)
                _SET_DIAGNOSTIC_(self%id_ledger_winter_N4n, 0.0_rk)
                _SET_DIAGNOSTIC_(self%id_ledger_winter_N1p, 0.0_rk)
@@ -598,13 +611,23 @@ contains
 
             ! Respiration
             fZIO3c = cP * self%repw
-            !---> jsasaki 2026-11-22: overwintering takes no O2 and is not O2-limited; the O2 diagnostics are defined (0, 1)
+            ! jsasaki 2026-12-03: use one realized rate for biomass, DIC, nutrients and oxygen.
             if (self%isw_o2lim == 1) then
-               _SET_DIAGNOSTIC_(self%id_o2lim_Fr,1.0_rk)
+               Fr_o2 = 1.0_rk
+               if (self%isw_winter_o2 == 1) then
+                  _GET_(self%id_O2o,O2o_lim)
+                  Fr_o2 = o2_limit(O2o_lim,self%o2lim_rl,self%o2lim_Kresp,self%o2lim_n)
+                  fZIO3c = fZIO3c * Fr_o2
+               end if
+               _SET_DIAGNOSTIC_(self%id_o2lim_Fr,Fr_o2)
                _SET_DIAGNOSTIC_(self%id_o2lim_g,1.0_rk)
                _SET_DIAGNOSTIC_(self%id_o2lim_mort,0.0_rk)
             end if
-            !<--- jsasaki 2026-11-22
+            winter_o2 = 0.0_rk
+            if (self%isw_winter_o2 == 1) then
+               winter_o2 = -fZIO3c*self%urB1_O2
+               _SET_ODE_(self%id_O2o,winter_o2)
+            end if
 
             ! Mortality
             fZIRPc = cP * self%mort
@@ -620,6 +643,8 @@ contains
             _SET_ODE_(self%id_N1p,fZIO3c*self%qpc)
             _SET_ODE_(self%id_TA, fZIO3c*(self%qnc-self%qpc))  ! Alkalinity contributions: +1 for NH4, -1 for PO4
             if (self%isw_ledger == 1) then
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_O2o,winter_o2)
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_biomass,-fZIO3c)
                _SET_DIAGNOSTIC_(self%id_ledger_winter_O3c, fZIO3c/CMass)
                _SET_DIAGNOSTIC_(self%id_ledger_winter_N4n, fZIO3c*self%qnc)
                _SET_DIAGNOSTIC_(self%id_ledger_winter_N1p, fZIO3c*self%qpc)

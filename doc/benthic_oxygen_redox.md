@@ -44,8 +44,8 @@ rollback note was added. Round 2 (`reviews/ersem_o2/t45r2_astra_final.md`, commi
 defaults; the rollback text was split into the bed and plankton cases. Recorded outside the commit: Z4 overwintering
 releases DIC without an O2 debit (an obvious bug, to be fixed).
 
-Known remaining items: mesozooplankton overwintering produces DIC without an O2 debit; explicit time stepping can still
-clip transiently; H2 `p_sulf: 1` (sulfate respiration instead of the K6 debt) removes the double O2 debit but also stops
+Items recorded after T45: mesozooplankton overwintering produced DIC without an O2 debit (fixed by part 4); explicit
+time stepping could still clip transiently; H2 `p_sulf: 1` (sulfate respiration instead of the K6 debt) removes the double O2 debit but also stops
 K6-driven benthic denitrification (fixed by part 2).
 
 ## Part 2: bed redox cascade (T46, implemented 2026-12-03, ON by default)
@@ -137,3 +137,33 @@ oxidation leaves S and Fe reduced; 36-hour ledgers close within 3.3e-15 mmol O2/
 preserved. Recorded outside the target: benthic nitrification spends G2 outside the shared cap (a reconstructed 150 s
 trial needed 149 % of G2; adaptive halving avoided any repair in the run). A whole-step fix would allocate one G2 budget
 across nitrification, respiration and reoxidation.
+
+## Part 4 — shared bed oxygen budget and overwintering respiration (T49)
+
+<!-- jsasaki 2026-12-03: close the G2 trial budget and charge oxygen for overwintering respiration. -->
+
+Upstream benthic nitrification used temperature and nitrate inhibition with optional pH dependence.
+T45 added a layer-1 oxygen dependence, but a finite Euler step could still exhaust G2 when the
+nitrification and respiration draws were added to T48 reoxidation.
+
+The layer-1 oxygen column (`G2`) now provides one reaction budget of `0.9 * max(G2, 0) / step_days`.
+Fauna draw first, each up to its `osup_share / max(1, sum(osup_share))` fraction of the budget.
+H1, nitrification and sulfur/iron reoxidation then draw in that order. Each receives the unspent
+budget after subtracting realized upstream debits. The allocation credits only the starting G2
+stock. The T48 sediment–water exchange continues to transfer its realized flux on both sides.
+
+The same limited nitrification extent supplies nitrate and consumes ammonium, oxygen and alkalinity.
+Fauna and H1 use the limited respiration in their existing carbon and nutrient allocation. Carbon
+withheld from the aerobic reaction stays organic. H1's T46 anaerobic rates retain their kinetic
+weights. The existing common reoxidation factor acts on sulfur and iron extents before transferring
+reactants and products. The box host provides the Euler trial length, including on retries. Hosts
+without a positive trial length evaluate the instantaneous kinetics. Set
+`G2/parameters/isw_shared_o2_budget: 0` to restore the T48 allocation with the other T48 settings.
+
+ERSEM's mesozooplankton overwintering branch (activated upstream in 2013) releases DIC, ammonium and
+phosphate. It now charges `urB1_O2` mmol O2 per mg of respired carbon, as in feeding respiration.
+With `isw_o2lim: 1`, the rest-respiration oxygen factor multiplies `repw * biomass` before the
+rate is used for biomass loss, dissolved releases and oxygen consumption. Set
+`isw_winter_o2: 0` on the mesozooplankton instance to restore the old overwintering branch.
+Both T49 keys default to 1. See TB-FVCOM `box-ersem/docs/o2_remaining_bugs_t49.md` for the Tokyo Bay
+configuration and verification.

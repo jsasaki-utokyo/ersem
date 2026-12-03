@@ -20,6 +20,9 @@ module ersem_benthic_nitrogen_cycle
       type(type_horizontal_diagnostic_variable_id) :: id_redox_denit(2), id_redox_dnra(2)
       type (type_horizontal_diagnostic_variable_id) :: id_jM3M4n,id_jM3G4n
       type (type_horizontal_diagnostic_variable_id) :: id_nrate
+      ! jsasaki 2026-12-03: nitrification uses the G2 oxygen remaining after respiration.
+      type(type_horizontal_dependency_id) :: id_o2_budget, id_respiration_o2
+      type(type_horizontal_diagnostic_variable_id) :: id_nitrification_o2
       ! ledger counters (isw_ledger = 1 only; nippon-steel docs/119 FC1)
       integer :: isw_ledger
       type (type_horizontal_diagnostic_variable_id) :: id_ledger_nitrif_K3n,id_ledger_nitrif_K4n,id_ledger_nitrif_G2o,id_ledger_nitrif_benTA
@@ -85,6 +88,12 @@ contains
          call self%request_coupling(self%id_o2_bed, sediment_layer_1_oxygen_inventory)
       end if
 
+      ! jsasaki 2026-12-03: publish the realized nitrification debit for reoxidation.
+      call self%register_dependency(self%id_o2_budget,bed_o2_budget,required=.false.)
+      call self%register_dependency(self%id_respiration_o2,bed_respiration_o2_demand,domain=domain_bottom)
+      call self%register_diagnostic_variable(self%id_nitrification_o2,'nitrification_o2_use','mmol O_2/m^2/d', &
+         'realized nitrification oxygen demand',standard_variable=bed_nitrification_o2_demand, &
+         output=output_none,source=source_do_bottom)
       call self%register_dependency(self%id_ETW,standard_variables%temperature)
       if (self%ISWph==1) call self%register_dependency(self%id_ph,standard_variables%ph_reported_on_total_scale)
 
@@ -240,7 +249,19 @@ contains
             o2_bed = max(0.0_rk,o2_bed)/max(D1m,0.0001_rk)
             jM4M3n = jM4M3n * (o2_bed/(o2_bed + self%o2_bed_half))
          end if
+         ! jsasaki 2026-12-03: cap the extent itself so unused ammonium stays in the bed.
+         if (_AVAILABLE_HORIZONTAL_(self%id_o2_budget)) then
+            block
+               real(rk) :: o2_budget, respiration_o2
+               _GET_HORIZONTAL_(self%id_o2_budget,o2_budget)
+               if (o2_budget >= 0.0_rk .and. self%xno3 > 0.0_rk) then
+                  _GET_HORIZONTAL_(self%id_respiration_o2,respiration_o2)
+                  jM4M3n = min(jM4M3n, max(0.0_rk,o2_budget - respiration_o2) / self%xno3)
+               end if
+            end block
+         end if
          _SET_HORIZONTAL_DIAGNOSTIC_(self%id_nrate,jM4M3n)
+         _SET_HORIZONTAL_DIAGNOSTIC_(self%id_nitrification_o2,self%xno3*jM4M3n)
 
          ! Impose nitrification source-sink terms for benthic ammonium, nitrate, oxygen.
          _SET_BOTTOM_ODE_(self%id_K3n,jM4M3n)

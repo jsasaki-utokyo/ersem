@@ -46,6 +46,9 @@ module ersem_benthic_fauna
       type (type_horizontal_dependency_id) :: id_o2_bed
       integer :: isw_bed_o2lim
       real(rk) :: o2_bed_half
+      ! jsasaki 2026-12-03: share the finite G2 budget across aerobic reactions.
+      type(type_horizontal_dependency_id) :: id_o2_budget, id_bed_fauna_share
+      type(type_horizontal_diagnostic_variable_id) :: id_bed_o2_use, id_bed_share
       type (type_horizontal_dependency_id) :: id_D1m_o2
       type (type_horizontal_dependency_id) :: id_Dm
       ! jsasaki 2026-10-07: family B wave 2 (amendment 3): interface and oxic-layer coupling of the O2 supply constraint (isw_osupply = 1 only)
@@ -152,6 +155,19 @@ contains
          call self%register_diagnostic_variable(self%id_osupply,'osupply','mmol O2/m^2/d','O2 supply available to the respiration',source=source_do_bottom)
       end if
       !<--- jsasaki 2026-10-07
+
+      ! jsasaki 2026-12-03: normalize the existing fauna shares over all fauna using G2.
+      call self%register_dependency(self%id_o2_budget,bed_o2_budget,required=.false.)
+      call self%register_diagnostic_variable(self%id_bed_share,'bed_o2_share','-', &
+         'share of the initial G2 budget for this fauna group',missing_value=self%osup_share, &
+         output=output_none,domain=domain_bottom,source=source_none)
+      call self%add_to_aggregate_variable(bed_fauna_o2_share,self%id_bed_share)
+      call self%register_dependency(self%id_bed_fauna_share,bed_fauna_o2_share,domain=domain_bottom)
+      call self%register_diagnostic_variable(self%id_bed_o2_use,'bed_o2_use','mmol O_2/m^2/d', &
+         'realized aerobic respiration oxygen demand', &
+         output=output_none,domain=domain_bottom,source=source_do_bottom)
+      call self%add_to_aggregate_variable(bed_fauna_o2_demand,self%id_bed_o2_use)
+      call self%add_to_aggregate_variable(bed_respiration_o2_demand,self%id_bed_o2_use)
 
       ! Add carbon pool as our only state variable.
       call self%add_constituent('c',3000._rk,c0,qn=self%qnc,qp=self%qpc)
@@ -594,6 +610,19 @@ contains
          end block
       end if
       !<--- jsasaki 2026-10-07
+
+      ! jsasaki 2026-12-03: limit the respiration extent before allocating assimilated matter.
+      if (_AVAILABLE_HORIZONTAL_(self%id_o2_budget)) then
+         block
+            real(rk) :: o2_budget, share_total
+            _GET_HORIZONTAL_(self%id_o2_budget,o2_budget)
+            if (o2_budget >= 0.0_rk) then
+               _GET_HORIZONTAL_(self%id_bed_fauna_share,share_total)
+               fYG3c = min(fYG3c, CMass * o2_budget * self%osup_share / max(1.0_rk,share_total))
+            end if
+         end block
+      end if
+      _SET_HORIZONTAL_DIAGNOSTIC_(self%id_bed_o2_use,fYG3c/CMass)
 
       ! Store carbon flux resulting from respiration for later use (note: respiration does not affect nitrogen, phosphorus).
       ! Also account for its production of benthic CO2 and consumption of benthic oxygen.

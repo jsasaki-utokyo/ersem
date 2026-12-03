@@ -225,6 +225,9 @@ module ersem_benthic_sulfur_cycle
       ! jsasaki 2026-12-03: T48 step budgets for aerobic sulfur and iron oxidation.
       integer :: isw_o2_inventory_limit
       type(type_global_dependency_id) :: id_hstep
+      ! jsasaki 2026-12-03: use the G2 budget remaining after the realized biological draws.
+      type(type_horizontal_dependency_id) :: id_o2_budget, id_respiration_o2, id_nitrification_o2
+      type(type_horizontal_diagnostic_variable_id) :: id_bed_o2_excess
       type(type_dependency_id) :: id_pel_o2_demand, id_pel_h2s_demand
       type(type_horizontal_diagnostic_variable_id) :: id_bed_o2_demand, id_water_o2_remaining
       real(rk) :: K_FeS_pel      ! FeS precipitation rate in pelagic (1/d)
@@ -787,6 +790,12 @@ contains
            default=1, minimum=0, maximum=1)
       if (self%isw_o2_inventory_limit == 1) then
          call self%register_global_dependency(self%id_hstep, box_step_length, required=.false.)
+         ! jsasaki 2026-12-03: diagnostics of oxygen actually charged to the G2 reaction budget.
+         call self%register_dependency(self%id_o2_budget,bed_o2_budget,required=.false.)
+         call self%register_dependency(self%id_respiration_o2,bed_respiration_o2_demand,domain=domain_bottom)
+         call self%register_dependency(self%id_nitrification_o2,bed_nitrification_o2_demand,required=.false.)
+         call self%register_diagnostic_variable(self%id_bed_o2_excess,'bed_O2_budget_excess','mmol O_2/m^2/d', &
+              'realized aerobic bed reactions above the G2 budget',source=source_do_bottom)
          call self%register_dependency(self%id_pel_o2_demand, pel_sulfur_o2_demand, required=.false.)
          call self%register_dependency(self%id_pel_h2s_demand, pel_sulfur_h2s_demand, required=.false.)
          call self%register_diagnostic_variable(self%id_bed_o2_demand, 'reoxidation_O2_demand', 'mmol O_2/m^2/d', &
@@ -942,6 +951,7 @@ contains
       ! jsasaki 2026-12-03: budget at most 90% of the starting stock, leaving room for other host tendencies.
       real(rk), parameter :: stock_fraction = 0.9_rk
       real(rk) :: hd, pel_o2_demand, pel_h2s_demand, water_o2_remaining, bed_o2_demand, bed_o2_factor
+      real(rk) :: o2_budget, respiration_o2, nitrification_o2, o2_remaining, o2_excess
       real(rk) :: par, f_par
       real(rk) :: ETW_s, fT_hs, fT_s0   ! jsasaki 2026-10-07: unification family D
       real(rk) :: share_1, poro, NO3_1, f_ex
@@ -1360,8 +1370,23 @@ contains
          if (self%isw_o2_inventory_limit == 1) then
             bed_o2_demand = 0.5_rk * R_ox_to_S0 + 2.0_rk * R_ox_direct + 1.5_rk * R_S0_ox_1
             if (self%isw_fe == 1) bed_o2_demand = bed_o2_demand - sum(sm(sO2,1:7) * rl(1:7,1))
+            ! jsasaki 2026-12-03: cap sulfur and iron together using the unspent part of G2.
+            o2_budget = -1.0_rk
+            if (_AVAILABLE_HORIZONTAL_(self%id_o2_budget)) then
+               _GET_HORIZONTAL_(self%id_o2_budget,o2_budget)
+            end if
+            if (o2_budget >= 0.0_rk) then
+               _GET_HORIZONTAL_(self%id_respiration_o2,respiration_o2)
+               nitrification_o2 = 0.0_rk
+               if (_AVAILABLE_HORIZONTAL_(self%id_nitrification_o2)) then
+                  _GET_HORIZONTAL_(self%id_nitrification_o2,nitrification_o2)
+               end if
+               o2_remaining = max(0.0_rk,o2_budget - respiration_o2 - nitrification_o2)
+            else if (hd > 0.0_rk) then
+               o2_remaining = bed_o2_stock_fraction * G2o / hd
+            end if
             if (hd > 0.0_rk .and. bed_o2_demand > 0.0_rk) then
-               bed_o2_factor = min(1.0_rk, stock_fraction * G2o / hd / bed_o2_demand)
+               bed_o2_factor = min(1.0_rk, o2_remaining / bed_o2_demand)
                f_O2 = f_O2 * bed_o2_factor
                R_H2S_ox_1 = R_H2S_ox_1 * bed_o2_factor
                R_ox_direct = R_ox_direct * bed_o2_factor
@@ -1374,6 +1399,10 @@ contains
                end if
                bed_o2_demand = bed_o2_demand * bed_o2_factor
             end if
+            o2_excess = 0.0_rk
+            if (o2_budget >= 0.0_rk) &
+               o2_excess = max(0.0_rk,respiration_o2 + nitrification_o2 + bed_o2_demand - o2_budget)
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_bed_o2_excess,o2_excess)
             _SET_HORIZONTAL_DIAGNOSTIC_(self%id_bed_o2_demand, bed_o2_demand)
          end if
          ! jsasaki 2026-12-03: negative sulfate uptake; oxidation returns sulfate to the same reservoir.

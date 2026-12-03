@@ -61,6 +61,20 @@ module ersem_shared
    type(type_horizontal_standard_variable), parameter :: remaining_bottom_o2_supply = &
       type_horizontal_standard_variable(name='remaining_bottom_oxygen_supply',units='mmol O_2/m^2/d')
 
+   ! jsasaki 2026-12-03: T49 budget for the starting G2 stock and realized positive oxygen debits.
+   real(rk), parameter :: bed_o2_stock_fraction = 0.9_rk
+   type(type_horizontal_standard_variable), parameter :: bed_o2_budget = &
+      type_horizontal_standard_variable(name='bed_oxygen_budget',units='mmol O_2/m^2/d')
+   type(type_bulk_standard_variable), parameter :: bed_fauna_o2_share = &
+      type_bulk_standard_variable(name='bed_fauna_oxygen_share',units='-',aggregate_variable=.true.)
+   type(type_bulk_standard_variable), parameter :: bed_fauna_o2_demand = &
+      type_bulk_standard_variable(name='bed_fauna_oxygen_demand',units='mmol O_2/m^2/d',aggregate_variable=.true.)
+   type(type_bulk_standard_variable), parameter :: bed_respiration_o2_demand = &
+      type_bulk_standard_variable(name='bed_respiration_oxygen_demand', &
+                                  units='mmol O_2/m^2/d',aggregate_variable=.true.)
+   type(type_horizontal_standard_variable), parameter :: bed_nitrification_o2_demand = &
+      type_horizontal_standard_variable(name='bed_nitrification_oxygen_demand',units='mmol O_2/m^2/d')
+
    ! jsasaki 2026-12-03: native-bed redox weights (NO3, Fe(III), SO4) in sediment layers 1 and 2.
    integer, parameter :: redox_no3 = 1, redox_fe = 2, redox_so4 = 3
    character(len=3), parameter :: redox_acceptor(3) = [character(len=3) :: "NO3", "Fe3", "SO4"]

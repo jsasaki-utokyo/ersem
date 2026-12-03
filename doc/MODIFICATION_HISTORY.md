@@ -6,6 +6,18 @@ it is switched, and what a configuration must set to use it. The newest entry is
 
 ---
 
+## 2026-12-03 — close the bed oxygen budget and charge overwintering respiration (box-ersem T49)
+
+<!-- jsasaki 2026-12-03: apply oxygen allocations to reaction extents. -->
+
+The layer-1 oxygen stock now funds fauna and H1 aerobic respiration, nitrification and reoxidation
+through one budget per Euler trial. Mesozooplankton overwintering uses the same O2:C ratio and
+rest-respiration oxygen dependence as its feeding branch. The defaults apply both fixes. Set
+`G2/parameters/isw_shared_o2_budget: 0` and the mesozooplankton parameter `isw_winter_o2: 0` to select
+the respective T48 equations. See part 4 of `doc/benthic_oxygen_redox.md`.
+
+---
+
 ## 2026-12-03 — limit aerobic reoxidation by the supplying O2 inventories (box-ersem T48)
 
 <!-- jsasaki 2026-12-03: constrain realized sulfur and iron oxidation and stabilize shallow particulate profiles. -->
