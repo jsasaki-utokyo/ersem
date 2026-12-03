@@ -128,3 +128,12 @@ and bounds thinning near zero by 24 times the current depth per day per layer co
 Mass tendencies and source/sink stoichiometry are preserved.
 
 Tokyo Bay diagnosis and verification are in TB-FVCOM `box-ersem/docs/bed_o2_repairs_t48.md`.
+
+Review of part 3 (gpt-astra, `TB-FVCOM/box-ersem/reviews/ersem_o2/t48_astra_final.md`, commit 51e6110): **PASS** for the
+named sinks on the Tokyo Bay REDOX3 configuration. Bottom-water O2 is spent in order: pelagic sulfur, the sulfide
+barrier, then G2 uptake (May 13 A1Eb 37.5 s trial: 4.82 %, 85.18 %, 0; the uncapped barrier would have demanded 632 times
+the stock). One factor caps the combined aerobic bed reactions at 90 % of G2 before substrate losses, so curtailed
+oxidation leaves S and Fe reduced; 36-hour ledgers close within 3.3e-15 mmol O2/m2 and 7.0e-14 mmol S/m2; Q6 mass fluxes
+preserved. Recorded outside the target: benthic nitrification spends G2 outside the shared cap (a reconstructed 150 s
+trial needed 149 % of G2; adaptive halving avoided any repair in the run). A whole-step fix would allocate one G2 budget
+across nitrification, respiration and reoxidation.
