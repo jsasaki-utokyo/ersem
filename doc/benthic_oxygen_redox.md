@@ -176,3 +176,13 @@ The winter threshold is exercised in saved output only where the overwintering b
 and water O2 is at or below its configured threshold. The REDOX4 May smoke archive has zero such
 cell-time records. Both T49 keys default to 1. See TB-FVCOM `box-ersem/docs/o2_remaining_bugs_t49.md` for the Tokyo Bay
 configuration and verification.
+
+Review of part 4, round 2 (gpt-astra, `TB-FVCOM/box-ersem/reviews/ersem_o2/t49r2_astra_final.md`, commits a4d5df9 +
+a7d201d): **PASS**. The demand-proportional G2 allocation (one factor on all six aerobic extents when their sum exceeds
+the budget) matched the reconstructed first May step in all 20 boxes within 6.5e-19 mmol O2/m2; reoxidation receives O2
+in every box (A5Ea: 0 under the fixed priority, 8.723 mmol O2/m2 over 36 h with sharing). G2 stock residuals <= 4.1e-14;
+nitrification and alkalinity identities exact; curtailed oxidation keeps S and Fe reduced; Z4 winter respiration uses
+urB1_O2 like feeding and cuts off at O2 <= 7 mmol/m3 (no qualifying winter record in the checks). Open item: timestep
+sensitivity of the coupled box run. From 600 s to 37.5 s on the May restart, bay nitrification O2 +38.5 %, total G2 use
++14.6 %, reoxidation -7.7 %, A1Wa bottom-water O2 91.1 vs 74.8 mmol/m3; 75 -> 37.5 s still changes nitrification by
+2.9 %. Quantitative May fluxes need a step chosen against an explicit flux and bottom-O2 tolerance.
