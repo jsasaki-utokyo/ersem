@@ -50,7 +50,10 @@ Gates: box-ersem REDOX5 inputs, 7 days, binaries built straight from the ersem a
 (repeatability floor); the main binary before the port and after it are bit identical to muse29 in all
 1077 shared variables. Only in the new binary: `P2_o2lim_rainr` (new diagnostic). Only in muse29:
 10 `total_*_bed_exchange` driver outputs of the MUSE-enabled box build (the gate builds have MUSE off).
-Pending: nippon-steel best9 against fix54-v2 on OCTOPUS (nippon-steel's gate).
+nippon-steel gate PASS (GENKAI, 2026-12-03): the rev54 MUSE host built against this commit's ERSEM (FABM and GOTM
+kept at the fix54-v2 trees) replays all 8 best9 arms bit identical to fix54-v2 (output.nc sha256, all 430
+variables, every muse_out file), closure49 included; record nippon-steel 55345368
+`case/carb_s10m/docs/carb_s10m/rev54/records/unify/gate_ersem8c52760.md`.
 
 ---
 
