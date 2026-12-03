@@ -39,6 +39,7 @@ module ersem_benthic_column_dissolved_matter
       real(rk) :: ads(nlayers)
       real(rk) :: relax
       real(rk) :: h_supply, minD
+      integer :: isw_o2_supply   ! jsasaki 2026-12-03: conservative G2 interface exchange
       real(rk) :: conc_lag = 0.0_rk     ! jsasaki 2026-10-18: Step 4b: relaxation time (d) of the lagged layer concentrations; 0 = off
       real(rk) :: cmix_scale = 1.0_rk   ! jsasaki 2026-10-07: unification family C wave 2: per-solute scale of the interface resistance (R_i/R_O2)
       integer :: last_layer
@@ -117,6 +118,19 @@ contains
       call self%get_parameter(self%h_supply,'h_supply','mmol/m^3', &
          'half-saturation of the pelagic supply limitation on benthic uptake &
          &(numerical safeguard; 0 disables it)',default=0.0_rk,minimum=0.0_rk)
+
+      ! jsasaki 2026-12-03: use a separate, positive uptake scale for the oxic layer
+      ! jsasaki 2026-12-03: owner: the O2 limitation is the fundamental fix of the O2 negativity (box-ersem docs/o2_limitation_t45.md), so it is ON by default; 0 restores the legacy behaviour
+      call self%get_parameter(self%isw_o2_supply,'isw_o2_supply','-', &
+         'conservative layer-1 oxygen supply limit (0: off, 1: on)',default=1,minimum=0,maximum=1)
+      if (self%isw_o2_supply == 1) then
+         if (composition /= 'o' .or. self%last_layer /= 1) &
+            call self%fatal_error('initialize','isw_o2_supply requires composition o and last_layer 1')
+         call self%get_parameter(self%h_supply,'o2_supply_half','mmol O_2/m^3', &
+            'half-saturation of bottom-water oxygen uptake',default=1.0_rk)
+         if (.not. (self%h_supply > 0.0_rk .and. self%h_supply < huge(1.0_rk))) &
+            call self%fatal_error('initialize','o2_supply_half must be positive and finite')
+      end if
       if (self%last_layer/=nlayers) then
          ! UNITS CORRECTED IN THIS FORK 2026-09-14; upstream is unchanged.
          ! Every one of its five uses below (the two inventory ODEs, the
@@ -440,10 +454,13 @@ contains
          ! closure-arms, old binary 644de7f7 vs new e7ffc743. That is a
          ! statement about ONE tested configuration, not about every run ever
          ! made (review 2026-09-13).
-         if (info%nonnegative) then
-            _SET_BOTTOM_ODE_(info%id_int, (poro*sum(self%ads(:self%last_layer)*c_int_per_layer_eq(:self%last_layer))-c_int)/self%relax - sum(sms_per_layer))
-         else
-            _SET_BOTTOM_ODE_(info%id_int, (poro*sum(self%ads(:self%last_layer)*c_int_per_layer_eq(:self%last_layer))-c_int)/self%relax - sum(sms_per_layer(:self%last_layer)))
+         ! jsasaki 2026-12-03: G2 can keep the reaction flux copies and apply only the interface flux.
+         if (self%isw_o2_supply == 0) then
+            if (info%nonnegative) then
+               _SET_BOTTOM_ODE_(info%id_int, (poro*sum(self%ads(:self%last_layer)*c_int_per_layer_eq(:self%last_layer))-c_int)/self%relax - sum(sms_per_layer))
+            else
+               _SET_BOTTOM_ODE_(info%id_int, (poro*sum(self%ads(:self%last_layer)*c_int_per_layer_eq(:self%last_layer))-c_int)/self%relax - sum(sms_per_layer(:self%last_layer)))
+            end if
          end if
 
          ! Relax the depth of the bottom interface of the last layer towards equilibrium value
@@ -479,7 +496,13 @@ contains
          ! What the water did not supply is taken from the porewater column
          ! instead, so mass still balances and the reactions' own substrate
          ! limitation -- which reads the porewater -- is what finally bites.
-         if (flux_cut /= 0.0_rk) _SET_BOTTOM_ODE_(info%id_int,flux_cut)
+         ! jsasaki 2026-12-03: debit exactly the water flux with the opposite sign in G2.
+         ! The copied reactions already act on G2, so its net tendency here is sms - flux_pel.
+         if (self%isw_o2_supply == 1) then
+            _SET_BOTTOM_ODE_(info%id_int,-flux_pel)
+         else if (flux_cut /= 0.0_rk) then
+            _SET_BOTTOM_ODE_(info%id_int,flux_cut)
+         end if
       else
          ! Apply a "technical correction" in case flux from the oxygenated
          ! layer is negative by scaling flux using pelagic concentration and

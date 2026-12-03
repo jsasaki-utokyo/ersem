@@ -150,3 +150,22 @@ With the fixes and the former fitted conditions (no refit), the objective of the
 +12.6 % (dark closures most, through more O2 left in the water and less re-oxidation); after the refit seven of eight
 closures reproduce the observations better than before (refit audit pending). Numbers: muse `rev52/stage2.md`,
 `rev52/refit.md`.
+
+## 2026-12-03 Oxygen limitation of the remaining O2 sinks, ON by default (box-ersem T45)
+
+Why: with ERSEM's own benthos (no MUSE) the January-May 2023 Tokyo Bay box run clipped O2 273,766 times and created
+1.6e12 mmol O2 in `G2` and 1.1e11 mmol in the water: several O2 sinks stay finite at O2 = 0 (TB-FVCOM
+`box-ersem/docs/o2_negativity.md`, `docs/o2_limitation_t45.md`). The owner decided the fix is the default.
+
+| module | key (new default) | effect | legacy |
+|---|---|---|---|
+| `benthic_nitrogen_cycle` (nitrification) | `isw_bed_o2lim: 1`, `o2_bed_half` 1.0, coupling `o2_bed` (layer-1 O2, e.g. `G2/o`) | nitrification stops as bed O2 -> 0; unreacted N stays NH4 | `isw_bed_o2lim: 0` |
+| `benthic_bacteria` (H1) | same keys | aerobic respiration stops as bed O2 -> 0; carbon stays in organic pools, no O2 debt | `0` |
+| `benthic_fauna` (Y2-Y4) | same keys | respiration stops as bed O2 -> 0 | `0` |
+| `benthic_column_dissolved_matter` (G2) | `isw_o2_supply: 1`, `o2_supply_half` 1.0 | the water-side O2 draw vanishes smoothly as bottom-water O2 -> 0; equal and opposite transfers | `0` |
+| `primary_producer`, `microzooplankton`, `mesozooplankton` | `isw_o2lim: 1` (existing switch, 2026-11-22) | rest respiration (and zooplankton feeding/mortality) limited by O2 | `0` |
+
+A configuration that must reproduce pre-2026-12-03 results sets the legacy values explicitly. With the defaults ON the
+new benthic couplings (`o2_bed`) and the zooplankton `o2lim_*` parameters must be supplied. H2 `p_sulf: 1` (sulfate
+respiration instead of the K6 debt) is recommended with these switches but stays a per-configuration choice (it stops
+K6-driven benthic denitrification). Not affected: MUSE-coupled configurations, which do not use these benthic modules.

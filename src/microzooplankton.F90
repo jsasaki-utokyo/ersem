@@ -94,8 +94,9 @@ contains
       call self%get_parameter(self%sdo,    'sdo',    '1/d',        'maximum mortality due to oxygen limitation')
       call self%get_parameter(self%chro,   'chro',   '-',          'Michaelis-Menten constant for oxygen limitation')
       !---> jsasaki 2026-11-22: O2 limitation (docs/plankton_o2_limitation.md 5.2); 0 (default): nothing read or registered
+      ! jsasaki 2026-12-03: owner: the O2 limitation is the fundamental fix of the O2 negativity (box-ersem docs/o2_limitation_t45.md), so it is ON by default; 0 restores the legacy behaviour
       call self%get_parameter(self%isw_o2lim, 'isw_o2lim', '', &
-         'O2 limitation of feeding, rest respiration and mortality, replacing the sdo term [0: none]', default=0, minimum=0, maximum=1)
+         'O2 limitation of feeding, rest respiration and mortality, replacing the sdo term [0: none]', default=1, minimum=0, maximum=1)
       if (self%isw_o2lim == 1) then
          call self%get_parameter(self%o2lim_rl,    'o2lim_rl',    'mmol O_2/m^3', 'O2 at and below which feeding and respiration stop', default=0.0_rk)
          call self%get_parameter(self%o2lim_Kresp, 'o2lim_Kresp', 'mmol O_2/m^3', 'O2 at half rest respiration')

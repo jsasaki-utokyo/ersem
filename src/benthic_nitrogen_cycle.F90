@@ -25,6 +25,10 @@ module ersem_benthic_nitrogen_cycle
       real(rk) :: q10nit,Tref,hM4M3,sM4M3,xno3
       real(rk) :: pammon,pdenit,xn2,hM3G4
       integer :: ISWph
+      ! jsasaki 2026-12-03: read the inventory separately from the per-layer flux target
+      type (type_horizontal_dependency_id) :: id_o2_bed
+      integer :: isw_bed_o2lim
+      real(rk) :: o2_bed_half
    contains
       procedure :: initialize
       procedure :: do_bottom
@@ -63,6 +67,19 @@ contains
          call self%register_state_dependency(self%id_benTA2,'benTA2','mEq/m^2','benthic alkalinity in anaerobic layer')
       end if
       call self%register_dependency(self%id_D1m,depth_of_bottom_interface_of_layer_1)
+
+      ! jsasaki 2026-12-03: optional limitation by actual layer-1 oxygen inventory
+      ! jsasaki 2026-12-03: owner: the O2 limitation is the fundamental fix of the O2 negativity (box-ersem docs/o2_limitation_t45.md), so it is ON by default; 0 restores the legacy behaviour
+      call self%get_parameter(self%isw_bed_o2lim,'isw_bed_o2lim','-', &
+         'layer-1 oxygen limitation (0: off, 1: on)',default=1,minimum=0,maximum=1)
+      if (self%isw_bed_o2lim == 1) then
+         call self%get_parameter(self%o2_bed_half,'o2_bed_half','mmol O_2/m^3', &
+            'half-saturation for the layer-1 oxygen factor',default=1.0_rk)
+         if (.not. (self%o2_bed_half > 0.0_rk .and. self%o2_bed_half < huge(1.0_rk))) &
+            call self%fatal_error('initialize','o2_bed_half must be positive and finite')
+         call self%register_dependency(self%id_o2_bed,'o2_bed','mmol O_2/m^2', &
+            'actual layer-1 oxygen inventory')
+      end if
 
       call self%register_dependency(self%id_ETW,standard_variables%temperature)
       if (self%ISWph==1) call self%register_dependency(self%id_ph,standard_variables%ph_reported_on_total_scale)
@@ -157,6 +174,7 @@ contains
       real(rk) :: Mu_m,eT,eN,Fph,jM4M3n,D1m
       real(rk) :: K6_sms,layer2_thickness,K3n2
       real(rk) :: MU_m2,eN2,jMIno3,jM3M4n,jM3G4n
+      real(rk) :: o2_bed   ! jsasaki 2026-12-03: layer-1 O2 for nitrification
 
       _HORIZONTAL_LOOP_BEGIN_
          _GET_HORIZONTAL_(self%id_K3n,K3nP)
@@ -193,6 +211,12 @@ contains
            jM4M3n = Fph * self%sM4M3 * K4nP * eT * eN
          else
            jM4M3n = self%sM4M3*K4nP*eT*eN
+         end if
+         ! jsasaki 2026-12-03: one extent for NO3, NH4, O2 and alkalinity
+         if (self%isw_bed_o2lim == 1) then
+            _GET_HORIZONTAL_(self%id_o2_bed,o2_bed)
+            o2_bed = max(0.0_rk,o2_bed)/max(D1m,0.0001_rk)
+            jM4M3n = jM4M3n * (o2_bed/(o2_bed + self%o2_bed_half))
          end if
          _SET_HORIZONTAL_DIAGNOSTIC_(self%id_nrate,jM4M3n)
 

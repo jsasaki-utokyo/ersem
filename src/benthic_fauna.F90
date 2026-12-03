@@ -42,6 +42,11 @@ module ersem_benthic_fauna
       type (type_bottom_state_variable_id) :: id_Qdc,id_Qdn,id_Qdp
       type (type_bottom_state_variable_id) :: id_Q6c,id_Q6n,id_Q6p,id_Q6s,id_benTA,id_benTA2
       type (type_bottom_state_variable_id) :: id_G3c,id_G2o,id_K4n,id_K1p,id_K4n2,id_K1p2
+      ! jsasaki 2026-12-03: read the inventory separately from the per-layer flux target
+      type (type_horizontal_dependency_id) :: id_o2_bed
+      integer :: isw_bed_o2lim
+      real(rk) :: o2_bed_half
+      type (type_horizontal_dependency_id) :: id_D1m_o2
       type (type_horizontal_dependency_id) :: id_Dm
       ! jsasaki 2026-10-07: family B wave 2 (amendment 3): interface and oxic-layer coupling of the O2 supply constraint (isw_osupply = 1 only)
       type (type_horizontal_dependency_id) :: id_cmix,id_osup_tot
@@ -159,6 +164,20 @@ contains
       call self%register_state_dependency(self%id_O2o,'O2o','mmol O_2/m^3','pelagic oxygen')
       call self%register_state_dependency(self%id_G3c,'G3c','mmol C/m^2','carbon dioxide')
       call self%register_state_dependency(self%id_G2o,'G2o','mmol O_2/m^2','oxygen')
+
+      ! jsasaki 2026-12-03: optional limitation by actual layer-1 oxygen inventory
+      ! jsasaki 2026-12-03: owner: the O2 limitation is the fundamental fix of the O2 negativity (box-ersem docs/o2_limitation_t45.md), so it is ON by default; 0 restores the legacy behaviour
+      call self%get_parameter(self%isw_bed_o2lim,'isw_bed_o2lim','-', &
+         'layer-1 oxygen limitation (0: off, 1: on)',default=1,minimum=0,maximum=1)
+      if (self%isw_bed_o2lim == 1) then
+         call self%get_parameter(self%o2_bed_half,'o2_bed_half','mmol O_2/m^3', &
+            'half-saturation for the layer-1 oxygen factor',default=1.0_rk)
+         if (.not. (self%o2_bed_half > 0.0_rk .and. self%o2_bed_half < huge(1.0_rk))) &
+            call self%fatal_error('initialize','o2_bed_half must be positive and finite')
+         call self%register_dependency(self%id_o2_bed,'o2_bed','mmol O_2/m^2', &
+            'actual layer-1 oxygen inventory')
+         call self%register_dependency(self%id_D1m_o2,depth_of_bottom_interface_of_layer_1)
+      end if
       call self%register_state_dependency(self%id_K1p, 'K1p', 'mmol P/m^2','benthic phosphate in aerobic layer')
       call self%register_state_dependency(self%id_K4n, 'K4n', 'mmol N/m^2','benthic ammonium in aerobic layer')
       call self%register_state_dependency(self%id_K1p2,'K1p2','mmol P/m^2','benthic phosphate in anaerobic layer')
@@ -544,6 +563,16 @@ contains
 
       ! Respiration fluxes = basal respiration (proportional to biomass)+ activity respiration (proportional to carbon assimilation)
       ! Limited by O2 availability via Monod factor (jsasaki 2026-02-15)
+      ! jsasaki 2026-12-03: carbon withheld from respiration follows assimilation and egestion
+      if (self%isw_bed_o2lim == 1) then
+         block
+            real(rk) :: o2_bed, D1m
+            _GET_HORIZONTAL_(self%id_o2_bed,o2_bed)
+            _GET_HORIZONTAL_(self%id_D1m_o2,D1m)
+            o2_bed = max(0.0_rk,o2_bed)/max(D1m,0.0001_rk)
+            f_O2_resp = f_O2_resp * (o2_bed/(o2_bed + self%o2_bed_half))
+         end block
+      end if
       fYG3c = (self%sr * cP * eT + self%pur * nfBTYc) * f_O2_resp
       !---> jsasaki 2026-10-07: family B wave 2 (amendment 3): the realised extent under the O2 supply constraint (mg C m-2 d-1)
       if (self%isw_osupply == 1) then

@@ -27,6 +27,10 @@ module ersem_benthic_bacteria
       type (type_bottom_state_variable_id) :: id_Q1c,id_Q1n,id_Q1p
       type (type_bottom_state_variable_id) :: id_Q6c,id_Q6n,id_Q6p
       type (type_bottom_state_variable_id) :: id_G2o,id_G3c,id_benTA
+      ! jsasaki 2026-12-03: read the inventory separately from the per-layer flux target
+      type (type_horizontal_dependency_id) :: id_o2_bed
+      integer :: isw_bed_o2lim
+      real(rk) :: o2_bed_half
       type (type_state_variable_id)        :: id_O2o  ! pelagic oxygen for respiration Monod (jsasaki 2026-02-15)
       type (type_bottom_state_variable_id) :: id_H2S_col  ! column free sulfide, read only (2026-09-10)
       type (type_horizontal_dependency_id) :: id_H2S_col_diag  ! the same, coupled to a diagnostic total (SR3-B, 2026-09-23)
@@ -271,6 +275,19 @@ contains
       call self%register_state_dependency(self%id_K4n,'K4n','mmol N/m^2','ammonium')
       call self%register_state_dependency(self%id_K1p,'K1p','mmol P/m^2','phosphate')   ! jsasaki 2026-10-07: review round 1 #15: units (metadata only)
       call self%register_state_dependency(self%id_G2o,'G2o','mmol O_2/m^2','oxygen')
+
+      ! jsasaki 2026-12-03: optional limitation by actual layer-1 oxygen inventory
+      ! jsasaki 2026-12-03: owner: the O2 limitation is the fundamental fix of the O2 negativity (box-ersem docs/o2_limitation_t45.md), so it is ON by default; 0 restores the legacy behaviour
+      call self%get_parameter(self%isw_bed_o2lim,'isw_bed_o2lim','-', &
+         'layer-1 oxygen limitation (0: off, 1: on)',default=1,minimum=0,maximum=1)
+      if (self%isw_bed_o2lim == 1) then
+         call self%get_parameter(self%o2_bed_half,'o2_bed_half','mmol O_2/m^3', &
+            'half-saturation for the layer-1 oxygen factor',default=1.0_rk)
+         if (.not. (self%o2_bed_half > 0.0_rk .and. self%o2_bed_half < huge(1.0_rk))) &
+            call self%fatal_error('initialize','o2_bed_half must be positive and finite')
+         call self%register_dependency(self%id_o2_bed,'o2_bed','mmol O_2/m^2', &
+            'actual layer-1 oxygen inventory')
+      end if
       ! Pelagic oxygen for Monod respiration limitation (jsasaki 2026-02-15)
       call self%register_state_dependency(self%id_O2o,'O2o','mmol O_2/m^3','pelagic oxygen')
       ! FREE-SULFIDE INHIBITION (2026-09-10, nippon-steel docs/114 DS). Sulfate
@@ -386,6 +403,7 @@ contains
       real(rk) :: eTu, Beff       ! jsasaki 2026-10-07: uptake temperature factor and effective biomass (isw_diag > 0)
       real(rk) :: Bbal_v          ! jsasaki 2026-10-07: bookkeeping state value (isw_diag = 1)
       real(rk) :: excess_resp     ! jsasaki 2026-10-07: overflow respiration actually realised (isw_overflow = 1)
+      real(rk) :: o2_bed, f_o2_bed   ! jsasaki 2026-12-03: layer-1 O2 and its Monod factor
 
       _HORIZONTAL_LOOP_BEGIN_
 
@@ -396,6 +414,13 @@ contains
          ! Retrieve environmental conditions
          _GET_(self%id_ETW,ETW)            ! temperature (of lowermost pelagic layer)
          _GET_HORIZONTAL_(self%id_Dm,Dm)   ! depth of the sediment layer that represents bacterial habitat
+
+         ! jsasaki 2026-12-03: in H1, Dm is the oxic layer thickness
+         if (self%isw_bed_o2lim == 1) then
+            _GET_HORIZONTAL_(self%id_o2_bed,o2_bed)
+            o2_bed = max(0.0_rk,o2_bed)/max(Dm,0.0001_rk)
+            f_o2_bed = o2_bed/(o2_bed + self%o2_bed_half)
+         end if
 
          ! Retrieve carbon, nitrogen, phosphorus in substrates.
          ! Carbon (standard_variables%total_carbon) is returned in mmol/m2, so convert to mg/m2.
@@ -495,6 +520,8 @@ contains
             else
                f_O2_resp = 1.0_rk
             end if
+            ! jsasaki 2026-12-03: limit the whole diagnostic-mode mineralization extent
+            if (self%isw_bed_o2lim == 1) f_O2_resp = f_O2_resp * f_o2_bed
             fQc = fQc * f_O2_resp; fQn = fQn * f_O2_resp; fQp = fQp * f_O2_resp
             fQIHc = sum(fQc)
             ! all uptake is mineralised once, except the excreted fraction pue (back to Q1 as in the legacy law)
@@ -571,6 +598,8 @@ contains
          ! Respiration (reduction in bacterial carbon and dissolved oxygen, increase in
          ! dissolved inorganic carbon, ammonium, phosphate)
          ! Limited by O2 availability via Monod factor (jsasaki 2026-02-15)
+         ! jsasaki 2026-12-03: limit both the respiratory flux and any aerobic overflow
+         if (self%isw_bed_o2lim == 1) f_O2_resp = f_O2_resp * f_o2_bed
          fHG3c = (self%pur * fQIHc + self%sr * HcP * eT) * f_O2_resp
          ! The p_sulf fraction respires on sulfate: no G2o draw; the redox
          ! consequence is carried by the sulfur cycle (docs/14).
