@@ -4,6 +4,9 @@ module ersem_nitrification
 
    use fabm_types
    use fabm_particle
+! jsasaki 2026-11-14: rev51 BEGIN ersem/src/nitrification.F90 conservative return/activity/accepted diagnostics
+   use benthos_shared_laws, only: nitrification51
+! jsasaki 2026-11-14: rev51 END ersem/src/nitrification.F90 conservative return/activity/accepted diagnostics
 
    use ersem_shared
    use ersem_pelagic_base
@@ -21,6 +24,15 @@ module ersem_nitrification
 
       ! Parameters
       real(rk) :: q10
+!---> jsasaki 2026-11-12: rev47 fixed common water bimolecular nitrification; legacy default off
+! jsasaki 2026-11-14: rev51 BEGIN ersem/src/nitrification.F90 conservative return/activity/accepted diagnostics
+      logical :: nit51=.false.
+      real(rk) :: activity51=1._rk
+      type(type_state_variable_id) :: id_extent51
+! jsasaki 2026-11-14: rev51 END ersem/src/nitrification.F90 conservative return/activity/accepted diagnostics
+      logical :: common47=.false.
+      real(rk) :: k20_water47=.002_rk
+!<--- jsasaki 2026-11-12: rev47 fixed common water bimolecular nitrification; legacy default off
       real(rk) :: sN4N3X,chN3oX,chN4nX, N4O5minX
       integer  :: ISWphx
       logical  :: ISWn2o
@@ -49,6 +61,15 @@ contains
 !EOP
 !-----------------------------------------------------------------------
 !BOC
+!---> jsasaki 2026-11-12: rev47 fixed common water bimolecular nitrification; legacy default off
+      call self%get_parameter(self%common47,'common47','1','rev47 common law',default=.false.)
+      call self%get_parameter(self%k20_water47,'k20_water47','m3/mmol/d','rev47 water nitrification',default=.002_rk)
+!<--- jsasaki 2026-11-12: rev47 fixed common water bimolecular nitrification; legacy default off
+! jsasaki 2026-11-14: rev51 BEGIN ersem/src/nitrification.F90 conservative return/activity/accepted diagnostics
+      call self%get_parameter(self%nit51,'nit51','1','rev51 common activity law',default=.false.)
+      call self%get_parameter(self%activity51,'activity51','1','reference catalytic activity',default=1._rk,minimum=0._rk,maximum=20._rk)
+      if(self%nit51) call self%register_state_variable(self%id_extent51,'extent51','mmol N/m^3','accepted nitrification extent',initial_value=0._rk)
+! jsasaki 2026-11-14: rev51 END ersem/src/nitrification.F90 conservative return/activity/accepted diagnostics
       ! Initialize pelagic base model (this also sets the time unit to per day, instead of the default per second)
       call self%initialize_ersem_base(sedimentation=.false.)
 
@@ -152,6 +173,15 @@ contains
             Fph = min(2._rk,max(0._rk,0.6111_rk*phx-3.8889_rk))
             fN4N3n = fN4N3n * Fph
          end if
+!---> jsasaki 2026-11-12: rev47 fixed common water bimolecular nitrification; legacy default off
+         if(self%common47) fN4N3n=self%k20_water47*2._rk**((ETW-20._rk)/10._rk)*max(N4nP,0._rk)*O2o
+!<--- jsasaki 2026-11-12: rev47 fixed common water bimolecular nitrification; legacy default off
+! jsasaki 2026-11-14: rev51 BEGIN ersem/src/nitrification.F90 conservative return/activity/accepted diagnostics
+         if(self%nit51) then
+            fN4N3n=nitrification51(ETW,N4nP,O2o,self%activity51)
+            _SET_ODE_(self%id_extent51,fN4N3n)
+         end if
+! jsasaki 2026-11-14: rev51 END ersem/src/nitrification.F90 conservative return/activity/accepted diagnostics
          ! N2O production
          ! A fixed quota of N is assumed to go to N2O during nitrification
          ! Depending on O2 limitation this quota may increase up to 20 time

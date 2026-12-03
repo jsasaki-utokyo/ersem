@@ -3,6 +3,9 @@
 module ersem_light
 
    use fabm_types
+!---> jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
+   use ersem_shared, only: rev49_phototroph_extinction
+!<--- jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
 
    implicit none
 
@@ -15,6 +18,12 @@ module ersem_light
       type (type_dependency_id)            :: id_dz, id_xEPSp, id_ESS
       type (type_horizontal_dependency_id) :: id_I_0
 
+!---> jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
+      logical :: closure49=.false.
+      real(rk) :: closure49_absorption=0._rk,closure49_incident=0._rk,closure49_total=0._rk
+      type(type_dependency_id) :: id_phy49
+      type(type_diagnostic_variable_id) :: id_budget49,id_abs49,id_input49,id_bg49,id_pel49,id_bed49,id_res49,id_unused49
+!<--- jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
       ! Parameters
       real(rk) :: EPSESSX,EPS0X,pEIR_eowX,EPS_totalX   ! jsasaki 2026-10-11: EPS_totalX added (Stage Z)
    contains
@@ -49,6 +58,25 @@ contains
       if (self%EPS_totalX /= self%EPS_totalX) call self%fatal_error('initialize','EPS_total must be finite')      ! jsasaki 2026-10-11: Stage Z review r5 #401 (NaN compares false)
       if (self%EPS_totalX >= 0._rk .and. self%EPS_totalX < 1.e-6_rk) call self%fatal_error('initialize','EPS_total must be negative (off) or >= 1e-6 1/m')
 
+!---> jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
+      call self%get_parameter(self%closure49,'closure49','-','rev49 photon allocation',default=.false.)
+      if(self%closure49) then
+         call self%get_parameter(self%closure49_absorption,'closure49_absorption','1/m','derived geometry absorption per water volume')
+         call self%get_parameter(self%closure49_incident,'closure49_incident','1/m','derived illuminated patch area per volume')
+         call self%get_parameter(self%closure49_total,'closure49_total','1/m','derived water-surface area per volume')
+         call self%register_diagnostic_variable(self%id_abs49,'water_abs49','W/m^3','assigned water absorption',source=source_do_column)
+         call self%register_diagnostic_variable(self%id_input49,'water_input49','W/m^3','surface photon input upper bound',source=source_do_column)
+         call self%register_diagnostic_variable(self%id_bg49,'water_background49','W/m^3','nonbiological water absorption',source=source_do_column)
+         call self%register_diagnostic_variable(self%id_pel49,'water_pelagic49','W/m^3','shared pelagic photon assignment',source=source_do_column)
+         call self%register_diagnostic_variable(self%id_bed49,'water_to_bed49','W/m^3','light remaining for registered patches',source=source_do_column)
+         call self%register_diagnostic_variable(self%id_unused49,'water_unused49','W/m^3','unassigned surface input',source=source_do_column)
+         call self%register_diagnostic_variable(self%id_res49,'water_residual49','W/m^3','native photon balance residual',source=source_do_column)
+         call self%register_dependency(self%id_phy49,rev49_phototroph_extinction)
+         call self%register_diagnostic_variable(self%id_budget49,'budget49','W/m^2', &
+            'absorbed water PAR divided by layer depth and extinction', &
+            standard_variable=type_bulk_standard_variable(name='rev49_water_photon_budget'),source=source_do_column)
+      end if
+!<--- jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
       ! Register diagnostic variables
       call self%register_diagnostic_variable(self%id_EIR,'EIR','W/m^2','shortwave radiation', &
               standard_variable=standard_variables%downwelling_shortwave_flux,source=source_do_column)
@@ -73,7 +101,9 @@ contains
       class (type_ersem_light),intent(in) :: self
       _DECLARE_ARGUMENTS_VERTICAL_
 
-      real(rk) :: buffer,dz,xEPS,xtnc,EIR,ESS
+!---> jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
+      real(rk) :: buffer,dz,xEPS,xtnc,EIR,ESS,phy49,budget49,abs49,input49,bg49,pel49,bed49,res49,unused49
+!<--- jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
 
       _GET_HORIZONTAL_(self%id_I_0,buffer)
 
@@ -86,6 +116,29 @@ contains
          xEPS = xEPS + self%EPS0X + self%EPSESSX*ESS
          ! jsasaki 2026-10-11: Stage Z: the prescribed total attenuation replaces the sum
          if (self%EPS_totalX >= 0._rk) xEPS = self%EPS_totalX
+!---> jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
+         if(self%closure49) then
+            _GET_(self%id_phy49,phy49)
+            budget49=buffer*self%pEIR_eowX*self%closure49_absorption/max(xEPS,phy49)
+            _SET_DIAGNOSTIC_(self%id_budget49,budget49)
+            input49=buffer*self%pEIR_eowX*self%closure49_total
+            abs49=buffer*self%pEIR_eowX*self%closure49_absorption
+            pel49=abs49*phy49/max(xEPS,phy49);bg49=abs49-pel49
+            bed49=buffer*self%pEIR_eowX*(self%closure49_incident-self%closure49_absorption)
+            unused49=buffer*self%pEIR_eowX*(self%closure49_total-self%closure49_incident)
+            res49=input49-pel49-bg49-bed49-unused49
+            if(min(abs49,pel49,bg49,bed49,unused49)<-1e-12_rk.or. &
+               abs(res49)>1e-10_rk*max(1._rk,input49)) call self%fatal_error('get_light','rev49 native photon ledger')
+            _SET_DIAGNOSTIC_(self%id_abs49,abs49)
+            _SET_DIAGNOSTIC_(self%id_input49,input49)
+            _SET_DIAGNOSTIC_(self%id_bg49,bg49)
+            _SET_DIAGNOSTIC_(self%id_pel49,pel49)
+            _SET_DIAGNOSTIC_(self%id_bed49,bed49)
+            _SET_DIAGNOSTIC_(self%id_unused49,unused49)
+            _SET_DIAGNOSTIC_(self%id_res49,res49)
+
+         end if
+!<--- jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
          xtnc = xEPS*dz
          EIR = buffer/xtnc*(1.0_rk-exp(-xtnc))  ! Note: this computes the vertical average, not the value at the layer centre.
          buffer = buffer*exp(-xtnc)

@@ -15,6 +15,9 @@ module ersem_model_library
    use ersem_bacteria_docdyn
    use ersem_nitrification
    use ersem_nitrous_oxide
+! jsasaki 2026-11-13: rev50 BEGIN registered single-source endpoint light law / rollback / float64 receipts
+   use ersem_light50, only: type_ersem_light50
+! jsasaki 2026-11-13: rev50 END registered single-source endpoint light law / rollback / float64 receipts
    use ersem_light
    use ersem_light_iop
    use ersem_light_iop_ady
@@ -78,6 +81,9 @@ contains
          case ('bacteria_docdyn');                         allocate(type_ersem_bacteria_docdyn::model)
          case ('nitrification');                           allocate(type_ersem_nitrification::model)
          case ('nitrous_oxide');                           allocate(type_ersem_nitrous_oxide::model)
+! jsasaki 2026-11-13: rev50 BEGIN registered single-source endpoint light law / rollback / float64 receipts
+         case ('light50'); allocate(type_ersem_light50::model)
+! jsasaki 2026-11-13: rev50 END registered single-source endpoint light law / rollback / float64 receipts
          case ('light');                                   allocate(type_ersem_light::model)
          case ('light_iop');                               allocate(type_ersem_light_iop::model)
          case ('light_iop_ady');                           allocate(type_ersem_light_iop_ady::model)

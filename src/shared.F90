@@ -6,6 +6,10 @@ module ersem_shared
    implicit none
 
    public
+!---> jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
+   type(type_bulk_standard_variable),parameter :: rev49_phototroph_extinction = &
+      type_bulk_standard_variable(name='rev49_phototroph_extinction',units='1/m',aggregate_variable=.true.)
+!<--- jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
 
    ! Parameter to reproduce pre-SSB-v1 ERSEM behaviour, including several obvious flaws/inconsistencies.
    logical, parameter :: legacy_ersem_compatibility = .false.

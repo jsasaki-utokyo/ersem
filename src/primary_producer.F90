@@ -54,11 +54,23 @@ module ersem_primary_producer
       type (type_diagnostic_variable_id) :: id_fN3PIn,id_fN4PIn,id_fN1PIp,id_fN5PIs  ! nutrient uptake
       type (type_diagnostic_variable_id) :: id_netPI   ! Net primary production rate
       type (type_diagnostic_variable_id) :: id_lD      ! Cell-bound calcite - used by calcifiers only
+      type (type_diagnostic_variable_id) :: id_o2lim_rainr   ! jsasaki 2026-11-26: rev53 E1: effective rain ratio of the added lysis (isw_o2lim = 1 and calcify only)
       type (type_diagnostic_variable_id) :: id_O3L2c   ! Calcification
       type (type_diagnostic_variable_id) :: id_fPIRPc,id_fPIRPn,id_fPIRPp,id_fPIRPs  ! Total loss to Particulate detritus
       type (type_diagnostic_variable_id) :: id_fPIR1c,id_fPIR1n,id_fPIR1p ! Total loss to labile dissovled detritus
       type (type_diagnostic_variable_id) :: id_fPIR2c  ! Total loss to non-labile dissovled detritus
 
+!---> jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
+! jsasaki 2026-11-14: rev51 BEGIN ersem/src/primary_producer.F90 conservative return/activity/accepted diagnostics
+      logical :: receipts51=.false.
+      type(type_state_variable_id) :: id_gross51,id_resp51
+      type(type_diagnostic_variable_id) :: id_temp51,id_quota51,id_si51,id_pi51,id_cap51
+      real(rk) :: unused51
+! jsasaki 2026-11-14: rev51 END ersem/src/primary_producer.F90 conservative return/activity/accepted diagnostics
+      logical :: closure49=.false.
+      real(rk) :: eps49=0._rk
+      type(type_dependency_id) :: id_budget49
+!<--- jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
       ! Parameters (described in subroutine initialize, below)
       real(rk) :: sum
       real(rk) :: q10,srs,pu_ea,pu_ra,chs,qnlc,qplc,xqcp
@@ -111,10 +123,29 @@ module ersem_primary_producer
 
    end type type_ersem_primary_producer
 
+   !---> jsasaki 2026-11-24: rev52 T10: storage of the accepted-extent counters of P1-P4 in a child model without rates. The counters were
+   ! internal states of the producer, so a grazer applied its specific prey loss to them (FABM builds a prey's state list from its
+   ! internal state links without "/"); as states of a child, coupled back to the parent, they are no longer in that list
+   type, extends(type_base_model) :: type_ersem_receipts51_store
+      type(type_state_variable_id) :: id_gross51, id_resp51
+   contains
+      procedure :: initialize => receipts51_store_initialize
+   end type type_ersem_receipts51_store
+   !<--- jsasaki 2026-11-24
+
    ! Constants
    real(rk),parameter :: ChlCmin = 0.002_rk
 
 contains
+
+   !---> jsasaki 2026-11-24: rev52 T10: the child registers the two counters (mmol C m-3, initial value 0); it has no source terms
+   subroutine receipts51_store_initialize(self,configunit)
+      class (type_ersem_receipts51_store),intent(inout),target :: self
+      integer,                            intent(in)           :: configunit
+      call self%register_state_variable(self%id_gross51,'accepted_gross51','mmol C/m^3','accepted gross production',initial_value=0._rk)
+      call self%register_state_variable(self%id_resp51,'accepted_resp51','mmol C/m^3','accepted respiration',initial_value=0._rk)
+   end subroutine receipts51_store_initialize
+   !<--- jsasaki 2026-11-24
 
    subroutine initialize(self,configunit)
 !
@@ -128,6 +159,7 @@ contains
 !
 ! !LOCAL VARIABLES:
       real(rk) :: c0,EPS,iopABS,iopBBS,rm
+      class (type_ersem_receipts51_store),pointer :: receipts51_store ! jsasaki 2026-11-24: rev52 T10: child model holding the counters
 !EOP
 !-----------------------------------------------------------------------
 !BOC
@@ -343,6 +375,9 @@ contains
          call self%register_diagnostic_variable(self%id_lD,'l','mg C/m^3','bound calcite',missing_value=0._rk,output=output_none)
          call self%register_diagnostic_variable(self%id_O3L2c,'calcification','mg C/m^3/d','calcification rate')
          call self%add_to_aggregate_variable(total_calcite_in_biota,self%id_lD)
+         ! jsasaki 2026-11-26: rev53 E1 (design 1.4, D6): the effective rain ratio the calcification block uses, registered ONLY with isw_o2lim = 1
+         ! (the hidden `l` is output_none and the RainR dependency is the unadjusted input, so neither can serve); the G1 output request is unchanged
+         if (self%isw_o2lim == 1) call self%register_diagnostic_variable(self%id_o2lim_rainr,'o2lim_rainr','-','effective rain ratio of the calcification block')
       end if
 
       ! LEDGER COUNTERS (2026-09-16, nippon-steel docs/119 §4.1 and §4.3 FC1).
@@ -398,6 +433,37 @@ contains
       ! Link to atmospheric CO2 (only if using CO2-enhanced primary production).
       if (self%cenh) call self%register_dependency(self%id_pco2a3,standard_variables%mole_fraction_of_carbon_dioxide_in_air)
 
+!---> jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
+! jsasaki 2026-11-14: rev51 BEGIN ersem/src/primary_producer.F90 conservative return/activity/accepted diagnostics
+      call self%get_parameter(self%receipts51,'receipts51','1','rev51 accepted extents and limiters',default=.false.)
+      if(self%receipts51) then
+! jsasaki 2026-11-14: rev51 BEGIN preserve neutral arithmetic and isolate activity/counters
+!---> jsasaki 2026-11-24: rev52 T10: the counters live in the child model counters51; the parent keeps its two rate lines on coupled state dependencies.
+! The child cannot be named receipts51: FABM attaches a child's settings under the child's name in the parent's parameters node, where the logical
+! parameter receipts51 already is (fixture job 7677338: "parameters/receipts51 should be a dictionary")
+         allocate(receipts51_store)
+         call self%add_child(receipts51_store,'counters51',configunit=-1)
+         call self%register_state_dependency(self%id_gross51,'accepted_gross51','mmol C/m^3','accepted gross production')
+         call self%register_state_dependency(self%id_resp51,'accepted_resp51','mmol C/m^3','accepted respiration')
+         call self%request_coupling(self%id_gross51,'counters51/accepted_gross51')
+         call self%request_coupling(self%id_resp51,'counters51/accepted_resp51')
+!<--- jsasaki 2026-11-24
+! jsasaki 2026-11-14: rev51 END preserve neutral arithmetic and isolate activity/counters
+         call self%register_diagnostic_variable(self%id_temp51,'temperature51','1','temperature factor')
+         call self%register_diagnostic_variable(self%id_quota51,'quota51','1','NP co-limitation')
+         call self%register_diagnostic_variable(self%id_si51,'silicate51','1','silicate limitation')
+         call self%register_diagnostic_variable(self%id_pi51,'PI51','1','P-I response')
+         call self%register_diagnostic_variable(self%id_cap51,'photon_cap51','1','photon cap factor')
+      end if
+! jsasaki 2026-11-14: rev51 END ersem/src/primary_producer.F90 conservative return/activity/accepted diagnostics
+      call self%get_parameter(self%closure49,'closure49','-','rev49 photon allocation',default=.false.)
+      self%eps49=EPS
+      if(self%closure49) then
+         call self%add_to_aggregate_variable(rev49_phototroph_extinction, &
+            self%id_c,scale_factor=EPS,include_background=.true.)
+         call self%register_dependency(self%id_budget49,type_bulk_standard_variable(name='rev49_water_photon_budget'))
+      end if
+!<--- jsasaki 2026-11-13: rev49 conservative surface/reserve and attached-law branch
       ! Register contribution to light extinction
       call self%add_to_aggregate_variable(standard_variables%attenuation_coefficient_of_photosynthetic_radiative_flux, &
          self%id_c,scale_factor=EPS,include_background=.true.)
@@ -423,7 +489,9 @@ contains
 
       real(rk) :: srs
       real(rk) :: fPIRPc,fPIRDc
-      real(rk) :: fPIO3c,fO3PIc
+! jsasaki 2026-11-14: rev51 BEGIN preserve neutral arithmetic and isolate activity/counters
+      real(rk) :: fPIO3c,fO3PIc,precap51
+! jsasaki 2026-11-14: rev51 END preserve neutral arithmetic and isolate activity/counters
       real(rk) :: fPIRPp,fPIRDp,fN1PIp
       real(rk) :: fPIRPn,fPIRDn
       real(rk) :: fNIPIn,fN3PIn,fN4PIn
@@ -589,6 +657,22 @@ contains
             _GET_(self%id_O2o,O2o_inh)
             sum = sum / (1.0_rk + max(0.0_rk, O2o_inh - self%o2ref_inh) / self%K_o2inh)
          end if
+         !---> jsasaki 2026-12-03: unify: rev49 photon cap placed with the other optional caps of sum, before cenh is set, with its own
+         ! cenh (same value), so the default path keeps the arithmetic of main (unify gate: last-bit drift of fO3PIc otherwise)
+         if(self%receipts51) precap51=sum   ! jsasaki 2026-12-03: unify: rev51 uncapped value, taken before the rev49 cap as before
+         if(self%closure49) then
+            block
+               real(rk)::budget49,cenh49
+               _GET_(self%id_budget49,budget49)
+               cenh49 = 1.0_rk
+               if (self%cenh) then
+                  _GET_HORIZONTAL_(self%id_pco2a3,pco2a3)
+                  cenh49=1.0_rk+(pco2a3-379.48_rk)*0.0005_rk
+               end if
+               sum=min(sum,.125_rk*394.848_rk*max(budget49,0._rk)*self%eps49*12.011_rk/max(cenh49,1e-30_rk))
+            end block
+         end if
+         !<--- jsasaki 2026-12-03
 
          if (self%cenh) then
             ! Retrieve atmospheric pCO2 if using CO2-enhanced primary production.
@@ -601,6 +685,17 @@ contains
             cenh = 1.0_rk
          end if
 
+! jsasaki 2026-11-14: rev51 BEGIN ersem/src/primary_producer.F90 conservative return/activity/accepted diagnostics
+         if(self%receipts51) then
+            _SET_DIAGNOSTIC_(self%id_temp51,et)
+            _SET_DIAGNOSTIC_(self%id_quota51,iNI)
+            _SET_DIAGNOSTIC_(self%id_si51,iNs)
+! jsasaki 2026-11-14: rev51 BEGIN preserve neutral arithmetic and isolate activity/counters
+            _SET_DIAGNOSTIC_(self%id_pi51,precap51/max(self%sum*et*iNut*iNf,1e-30_rk))
+            _SET_DIAGNOSTIC_(self%id_cap51,sum/max(precap51,1e-30_rk))
+! jsasaki 2026-11-14: rev51 END preserve neutral arithmetic and isolate activity/counters
+         end if
+! jsasaki 2026-11-14: rev51 END ersem/src/primary_producer.F90 conservative return/activity/accepted diagnostics
          ! Nutrient-stress lysis rate (1/d)
          sdo = (1._rk/(MIN(iNs, iNI)+0.1_rk))*self%sdo
 
@@ -668,6 +763,7 @@ contains
             ! from the DIC budget yet. Thus, its carbon is not yet allocated. When consumed by predators, this is (partially)
             ! transformed into free liths. At that time, carbon used to form liths is subtracted from the DIC pool.
             _SET_DIAGNOSTIC_(self%id_lD,RainR*cP)
+            if (self%isw_o2lim == 1) _SET_DIAGNOSTIC_(self%id_o2lim_rainr,RainR)   ! jsasaki 2026-11-26: rev53 E1
 
             ! For dying cells: convert virtual cell-attached calcite to actual calcite in free liths.
             ! Update DIC and lith balances accordingly (only now take away the DIC needed to form the calcite)
@@ -738,6 +834,12 @@ contains
 
          ! Save rates of photosynthesis (a.k.a., gross primary production) and respiration
          _SET_DIAGNOSTIC_(self%id_fPIO3c,fPIO3c)
+! jsasaki 2026-11-14: rev51 BEGIN ersem/src/primary_producer.F90 conservative return/activity/accepted diagnostics
+         if(self%receipts51) then
+            _SET_ODE_(self%id_gross51,fO3PIc/CMass)
+            _SET_ODE_(self%id_resp51,fPIO3c/CMass)
+         end if
+! jsasaki 2026-11-14: rev51 END ersem/src/primary_producer.F90 conservative return/activity/accepted diagnostics
          _SET_DIAGNOSTIC_(self%id_fO3PIc,fO3PIc)
 
          _SET_DIAGNOSTIC_(self%id_fPIR1c,fPIR1c)

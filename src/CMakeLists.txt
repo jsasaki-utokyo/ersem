@@ -14,6 +14,10 @@ add_library(fabm_models_ersem OBJECT
             benthos_iron_laws.F90     # jsasaki 2026-10-07: unification family D wave 2 part 2 (identical copy in muse/src)
             pelagic_base.F90
             benthic_base.F90
+# jsasaki 2026-11-13: rev50 BEGIN registered single-source endpoint light law / rollback / float64 receipts
+            light_endpoint50.F90
+            light50.F90
+# jsasaki 2026-11-13: rev50 END registered single-source endpoint light law / rollback / float64 receipts
             light.F90
             light_iop.F90
             light_iop_ady.F90
@@ -70,3 +74,8 @@ endif()
 #-----------------------------------------------------------------------
 # Copyright (C) 2015 - PML
 #-----------------------------------------------------------------------
+# jsasaki 2026-11-13: rev50 BEGIN registered single-source endpoint light law / rollback / float64 receipts
+
+# jsasaki 2026-11-13: rev50 table reader include
+target_include_directories(fabm_models_ersem PRIVATE "$ENV{NETCDF_F}/include")
+# jsasaki 2026-11-13: rev50 END registered single-source endpoint light law / rollback / float64 receipts

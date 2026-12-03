@@ -6,6 +6,54 @@ it is switched, and what a configuration must set to use it. The newest entry is
 
 ---
 
+## 2026-12-03 — one ERSEM for box-ersem and nippon-steel: the MUSE rev54 snapshot ported into main
+
+<!-- jsasaki 2026-12-03: owner: ERSEM, MUSE, FABM are used only from each repository's main; no snapshot copies. -->
+
+nippon-steel (MUSE tank, binary fix54-v2) built from a copy of ERSEM kept inside the muse repository
+(`muse docs/carb_s10m/rev54/source/ersem`, muse 3a144259), which had diverged from main since d85513a
+(2026-11-05, the best-matching base; no commit had been recorded). Its changes are merged into main by a
+three-way merge (base d85513a, ours main, theirs the snapshot). Conflicts were comment-only or code main
+already held (isw_o2lim of 41cfcee, isw_no3red of a9bc3af, carbonate_engine_kw of a7ae58a, the CMass fix of
+82d67a2, dom_decay isw_law); main's version was kept. After the merge every module the tank uses has the
+snapshot's code, apart from main's own later additions, which are behind switches or are the defaults
+listed below.
+
+New in main, all default off (former behaviour):
+- `light50` and `light_endpoint50` (new models, selected by name `ersem/light50`): MUSE's single-source
+  endpoint light law with conservative photon diagnostics, reading `light54.nml`.
+- `light`: rev49 conservative surface/reserve and attached-law branch (`closure49`, `closure49_*`).
+- `primary_producer`: `receipts51` (accepted-extent counters in a child model `counters51`), `closure49`
+  photon allocation, `o2lim_rainr` diagnostic (only with `isw_o2lim = 1` and calcify).
+- `bacteria_docdyn`: `o2law_mask` (bits 1 Q10 law, 2 uptake limiter after the substrate cap, 4 yield, 8 rest
+  respiration to mortality) with `o2law_K`, `o2law_n`; `activity51`; mask 0 registers nothing.
+- `nitrification`: `common47` (shared water bimolecular law, `k20_water47`), `nit51` ledger.
+- `sulfur_cycle`: `common47` expressions with `k_hs47`, `k_s047`, `k_disp47`.
+- `benthos_shared_laws`, `shared`, `ersem_model_library`, `CMakeLists.txt`: the support for the above.
+
+Defaults of main that differ from the snapshot. A configuration that needs the snapshot behaviour must set
+these explicitly:
+
+| instance type | parameter | main default | snapshot | note |
+|---|---|---|---|---|
+| primary_producer, microzooplankton, mesozooplankton | `isw_o2lim` | 1 | 0 | owner 2026-12-03 |
+| mesozooplankton | `isw_winter_o2` | 1 | (absent = 0) | box-ersem T49 |
+| microzooplankton, mesozooplankton | `o2lim_Kresp`, `o2lim_Kfeed`, `o2lim_Kmort`, `o2lim_sdm` | defaults given | required | only read with `isw_o2lim = 1` |
+| primary_producer | `rm` > 0 | applied once | applied twice in the water | c07bbac; producers with `rm = 0` unchanged |
+
+The rev49 photon cap (`closure49`) sits next to the other optional cap of the gross rate (`isw_o2inh`),
+with its own copy of the CO2 enhancement factor: in the snapshot's position it changed the compiled
+arithmetic of the default path (gross production `fO3PIc` drifted by 1e-14 from the first output record).
+
+Gates: box-ersem REDOX5 inputs, 7 days, binaries built straight from the ersem and fabm mains
+(TB-FVCOM `box-ersem/jobs/genkai/unify_gate.pjsub`, job 7782490): muse29 run twice is bit identical
+(repeatability floor); the main binary before the port and after it are bit identical to muse29 in all
+1077 shared variables. Only in the new binary: `P2_o2lim_rainr` (new diagnostic). Only in muse29:
+10 `total_*_bed_exchange` driver outputs of the MUSE-enabled box build (the gate builds have MUSE off).
+Pending: nippon-steel best9 against fix54-v2 on OCTOPUS (nippon-steel's gate).
+
+---
+
 ## 2026-12-03 — share bed oxygen in proportion to kinetic demand (box-ersem T49b)
 
 <!-- jsasaki 2026-12-03: astra review t49 #1/#2. -->

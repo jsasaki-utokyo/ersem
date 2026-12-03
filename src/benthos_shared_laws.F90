@@ -19,7 +19,16 @@ module benthos_shared_laws
    public :: o2_supply_extent   ! jsasaki 2026-10-07: family B wave 2 (amendment 3): realised respiration extent under an O2 supply constraint
    public :: o2_limit   ! jsasaki 2026-11-22: O2 limitation law of aerobic metabolism (TB-FVCOM box-ersem docs/plankton_o2_limitation.md)
 
+! jsasaki 2026-11-14: rev51 BEGIN ersem/src/benthos_shared_laws.F90 conservative return/activity/accepted diagnostics
+public :: nitrification51
+! jsasaki 2026-11-14: rev51 END ersem/src/benthos_shared_laws.F90 conservative return/activity/accepted diagnostics
 contains
+! jsasaki 2026-11-14: rev51 BEGIN ersem/src/benthos_shared_laws.F90 conservative return/activity/accepted diagnostics
+   pure elemental real(rk) function nitrification51(temp,nh4,o2,activity) result(v)
+      real(rk),intent(in)::temp,nh4,o2,activity
+      v=.002_rk*2._rk**((temp-20._rk)/10._rk)*max(nh4,0._rk)*max(o2,0._rk)*activity
+   end function
+! jsasaki 2026-11-14: rev51 END ersem/src/benthos_shared_laws.F90 conservative return/activity/accepted diagnostics
 
    ! Pure Q10 temperature factor, th = Q10**((T-Tref)/10); exactly 1 at T = Tref.  Used for every OM decay class,
    ! acceptor path and chemical oxidation (per-reaction Q10).  Tref = 20 degC in both models.

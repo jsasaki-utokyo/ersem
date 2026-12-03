@@ -48,6 +48,11 @@ module ersem_sulfur_cycle
       type(type_diagnostic_variable_id) :: id_R_H2S_ox, id_R_S0_ox
       type(type_diagnostic_variable_id) :: id_R_S0_sink, id_R_S0_disp
 
+!---> jsasaki 2026-11-12: rev47 fixed common sulfur expressions and Q10; legacy default off
+      logical :: common47=.false.
+      type(type_dependency_id) :: id_temp47
+      real(rk):: k_hs47=8.421388626517714_rk,k_s047=.02_rk,k_disp47=.001_rk,h2s_stop47=10._rk
+!<--- jsasaki 2026-11-12: rev47 fixed common sulfur expressions and Q10; legacy default off
       ! Parameters
       real(rk) :: K_H2S_ox      ! H2S oxidation rate constant (1/d)
       real(rk) :: K_S0_ox       ! S0 oxidation rate constant (1/d)
@@ -84,6 +89,13 @@ contains
       class(type_ersem_sulfur_cycle), intent(inout), target :: self
       integer, intent(in) :: configunit
 
+!---> jsasaki 2026-11-12: rev47 fixed common sulfur expressions and Q10; legacy default off
+      call self%get_parameter(self%common47,'common47','1','rev47 common laws',default=.false.)
+      call self%get_parameter(self%k_hs47,'k_hs47','m3/mmol/d','common H2S oxidation',default=8.421388626517714_rk)
+      call self%get_parameter(self%k_s047,'k_s047','m3/mmol/d','common S0 oxidation',default=.02_rk)
+      call self%get_parameter(self%k_disp47,'k_disp47','1/d','common disproportionation',default=.001_rk)
+      if(self%common47) call self%register_dependency(self%id_temp47,standard_variables%temperature)
+!<--- jsasaki 2026-11-12: rev47 fixed common sulfur expressions and Q10; legacy default off
       ! Set time unit to d-1 (ERSEM convention)
       self%dt = 86400._rk
 
@@ -234,7 +246,9 @@ contains
       class(type_ersem_sulfur_cycle), intent(in) :: self
       _DECLARE_ARGUMENTS_DO_
 
-      real(rk) :: H2S, S0, O2
+!---> jsasaki 2026-11-12: rev47 fixed common sulfur expressions and Q10; legacy default off
+      real(rk) :: H2S, S0, O2, temp47
+!<--- jsasaki 2026-11-12: rev47 fixed common sulfur expressions and Q10; legacy default off
       real(rk) :: R_H2S_ox, R_S0_ox, R_S0_sink, R_S0_disp
       real(rk) :: f_O2, f_anox
       ! jsasaki 2026-11-23: isw_law = 1 locals
@@ -338,6 +352,14 @@ contains
          ! ============================================================
          ! Set ODEs
          ! ============================================================
+!---> jsasaki 2026-11-12: rev47 fixed common sulfur expressions and Q10; legacy default off
+         if(self%common47) then
+            _GET_(self%id_temp47,temp47)
+            R_H2S_ox=self%k_hs47*2.3_rk**((temp47-20._rk)/10._rk)*H2S*O2
+            R_S0_ox=self%k_s047*2._rk**((temp47-20._rk)/10._rk)*S0*O2
+            R_S0_disp=self%k_disp47*2._rk**((temp47-20._rk)/10._rk)*S0*max(0._rk,1._rk-H2S/self%h2s_stop47)
+         end if
+!<--- jsasaki 2026-11-12: rev47 fixed common sulfur expressions and Q10; legacy default off
          ! H2S: consumed by oxidation, produced by disproportionation (3/4 of S0)
          dH2S = -R_H2S_ox + 0.75_rk * R_S0_disp
          _SET_ODE_(self%id_H2S, dH2S)
