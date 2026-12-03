@@ -30,9 +30,11 @@ Scoped defaults (astra review t45, 2026-12-03): `isw_o2_supply` defaults to 1 on
 (`composition: o`, `last_layer: 1`, i.e. G2) and to 0 for every other dissolved column; `isw_bed_o2lim` of
 `benthic_bacteria` defaults to 1 only for aerobic bacteria (`hO2` or `hO2resp` > 0, i.e. H1) and to 0 for H2.
 
-Legacy (complete rollback): set each key to 0 **and remove** the then-unused entries `o2_bed_half`, `o2_supply_half` and
-the `o2_bed` coupling (FABM rejects unused YAML entries); keep the plankton `isw_o2lim` keys explicit and the same H2
-`p_sulf` when comparing with older runs. With the defaults ON a configuration must supply the `o2_bed` coupling of
+Legacy (FABM rejects unused YAML entries, so a rollback removes what the off branch no longer reads):
+- pre-`6c0acc6` bed equations: set `isw_bed_o2lim: 0` (nitrification, H1, fauna) and `isw_o2_supply: 0` (G2), remove
+  `o2_bed_half`, `o2_supply_half` and the `o2_bed` couplings, keep G2 `h_supply` as before (0.01 in the box yaml), and
+  keep the plankton `isw_o2lim` settings and the H2 `p_sulf` value of the run being compared;
+- legacy plankton as well: set each plankton `isw_o2lim: 0` and remove that instance's `o2lim_*` entries. With the defaults ON a configuration must supply the `o2_bed` coupling of
 nitrification, H1 and fauna and the zooplankton `o2lim_*` parameters (no defaults).
 
 Review (gpt-astra, `TB-FVCOM/box-ersem/reviews/ersem_o2/t45_astra_final.md`): the equations conserve mass (nitrification
