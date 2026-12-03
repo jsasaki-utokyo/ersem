@@ -226,7 +226,8 @@ module ersem_benthic_sulfur_cycle
       integer :: isw_o2_inventory_limit
       type(type_global_dependency_id) :: id_hstep
       ! jsasaki 2026-12-03: use the G2 budget remaining after the realized biological draws.
-      type(type_horizontal_dependency_id) :: id_o2_budget, id_respiration_o2, id_nitrification_o2
+      type(type_horizontal_dependency_id) :: id_o2_budget, id_o2_scale, id_respiration_o2, id_nitrification_o2
+      type(type_horizontal_diagnostic_variable_id) :: id_kinetic_o2
       type(type_horizontal_diagnostic_variable_id) :: id_bed_o2_excess
       type(type_dependency_id) :: id_pel_o2_demand, id_pel_h2s_demand
       type(type_horizontal_diagnostic_variable_id) :: id_bed_o2_demand, id_water_o2_remaining
@@ -261,6 +262,7 @@ module ersem_benthic_sulfur_cycle
    contains
       procedure :: initialize
       procedure :: do_bottom
+      procedure :: do_horizontal
    end type
 
 contains
@@ -794,6 +796,15 @@ contains
          call self%register_dependency(self%id_o2_budget,bed_o2_budget,required=.false.)
          call self%register_dependency(self%id_respiration_o2,bed_respiration_o2_demand,domain=domain_bottom)
          call self%register_dependency(self%id_nitrification_o2,bed_nitrification_o2_demand,required=.false.)
+         ! jsasaki 2026-12-03: astra review t49 #1: publish demand before any G2 allocation.
+         call self%register_dependency(self%id_o2_scale,bed_o2_scale,required=.false.)
+         call set_dependency_flag(self%id_o2_scale%link%original,source_do_horizontal,dependency_flag_stale)
+         call set_dependency_flag(self%id_respiration_o2%link%original,source_do_horizontal,dependency_flag_stale)
+         call set_dependency_flag(self%id_nitrification_o2%link%original,source_do_horizontal,dependency_flag_stale)
+         call self%register_diagnostic_variable(self%id_kinetic_o2,'kinetic_o2_demand','mmol O_2/m^2/d', &
+              'sulfur and iron reoxidation demand before G2 allocation', &
+              domain=domain_bottom,source=source_do_horizontal)
+         call self%add_to_aggregate_variable(bed_kinetic_o2_demand,self%id_kinetic_o2)
          call self%register_diagnostic_variable(self%id_bed_o2_excess,'bed_O2_budget_excess','mmol O_2/m^2/d', &
               'realized aerobic bed reactions above the G2 budget',source=source_do_bottom)
          call self%register_dependency(self%id_pel_o2_demand, pel_sulfur_o2_demand, required=.false.)
@@ -891,6 +902,10 @@ contains
             call self%register_dependency(self%id_redox_c_so4(ilay),'redox_SO4_C_'//layer,'mmol C/m^2/d', &
                  'organic carbon respired on sulfate')
             call self%request_coupling(self%id_redox_c_so4(ilay),'H'//layer//'/redox_C_SO4')
+            call set_dependency_flag(self%id_redox_c_fe(ilay)%link%original, &
+                 source_do_horizontal,dependency_flag_stale)
+            call set_dependency_flag(self%id_redox_c_so4(ilay)%link%original, &
+                 source_do_horizontal,dependency_flag_stale)
             do acceptor = 1, 3
                call redox%register_diagnostic_variable(redox%id_weight(acceptor,ilay), &
                     redox_acceptor(acceptor)//'_'//layer,'-','anaerobic respiration weight', &
@@ -900,6 +915,7 @@ contains
       end if
       call self%register_dependency(self%id_remin_rate,'remin_rate','mg C/m^2/d','legacy anaerobic remineralization', &
            required=self%isw_bed_redox == 0)
+      call set_dependency_flag(self%id_remin_rate%link%original,source_do_horizontal,dependency_flag_stale)
 
       ! Diagnostic variables
       call self%register_diagnostic_variable(self%id_R_sulfate_red, 'R_sulfate_red', &
@@ -938,6 +954,19 @@ contains
    subroutine do_bottom(self, _ARGUMENTS_DO_BOTTOM_)
       class(type_ersem_benthic_sulfur_cycle), intent(in) :: self
       _DECLARE_ARGUMENTS_DO_BOTTOM_
+      call evaluate_bottom(self,_ARGUMENTS_DO_BOTTOM_,.false.)
+   end subroutine do_bottom
+
+   subroutine do_horizontal(self,_ARGUMENTS_HORIZONTAL_)
+      class(type_ersem_benthic_sulfur_cycle), intent(in) :: self
+      _DECLARE_ARGUMENTS_HORIZONTAL_
+      call evaluate_bottom(self,_ARGUMENTS_HORIZONTAL_,.true.)
+   end subroutine do_horizontal
+
+   subroutine evaluate_bottom(self,_ARGUMENTS_DO_BOTTOM_,kinetics_only)
+      class(type_ersem_benthic_sulfur_cycle), intent(in) :: self
+      _DECLARE_ARGUMENTS_DO_BOTTOM_
+      logical, intent(in) :: kinetics_only
 
       real(rk) :: H2S_1, H2S_2, H2S_3, S0_1, S0_2, G2o, NO3_2
       real(rk) :: H2S_pel, S0_pel, O2_pel
@@ -951,7 +980,7 @@ contains
       ! jsasaki 2026-12-03: budget at most 90% of the starting stock, leaving room for other host tendencies.
       real(rk), parameter :: stock_fraction = 0.9_rk
       real(rk) :: hd, pel_o2_demand, pel_h2s_demand, water_o2_remaining, bed_o2_demand, bed_o2_factor
-      real(rk) :: o2_budget, respiration_o2, nitrification_o2, o2_remaining, o2_excess
+      real(rk) :: o2_budget, respiration_o2, nitrification_o2, o2_excess
       real(rk) :: par, f_par
       real(rk) :: ETW_s, fT_hs, fT_s0   ! jsasaki 2026-10-07: unification family D
       real(rk) :: share_1, poro, NO3_1, f_ex
@@ -979,6 +1008,7 @@ contains
       end if
 
       _HORIZONTAL_LOOP_BEGIN_
+      cell: block
 
          ! Get state variables
          if (self%isw_h2s_layers == 2) then
@@ -1025,12 +1055,6 @@ contains
          D1m = interfaces(1)
          D2m = interfaces(2)
 
-         ! Get remineralization rate from H2 bacteria
-         remin_rate = 0.0_rk
-         if (self%isw_bed_redox == 0) then
-            _GET_HORIZONTAL_(self%id_remin_rate, remin_rate)
-         end if
-
          ! Get bottom cell thickness for pelagic exchange conversion (m)
          _GET_(self%id_h_bottom, h_bottom)
 
@@ -1045,15 +1069,7 @@ contains
          H2S_pel = max(0.0_rk, H2S_pel)
          S0_pel = max(0.0_rk, S0_pel)
          O2_pel = max(0.0_rk, O2_pel)
-         remin_rate = max(0.0_rk, remin_rate)
 
-         ! ============================================================
-         ! LAYER 3: Sulfate reduction (always active - Layer 3 is anoxic)
-         ! ============================================================
-         ! H2S production is proportional to anaerobic OM remineralization
-         ! Stoichiometry: 53 SO4 per 106 C -> 0.5 mol S per mol C
-         ! remin_rate is in mg C/m^2/d (from H2/fHG3c); convert to mmol C via CMass
-         R_sulfate_red = self%K_H2S_prod * remin_rate / CMass
          !---> jsasaki 2026-10-07: unification family D: Q10 factors (all exactly 1 and not evaluated when isw_temp_s = 0)
          fT_hs = 1.0_rk; fT_s0 = 1.0_rk
          if (self%isw_temp_s == 1 .or. self%isw_fe == 1) then   ! jsasaki 2026-10-07: family D wave 2 part 2: isw_fe needs the factors too
@@ -1062,50 +1078,6 @@ contains
             fT_s0 = self%q10_s0ox**((ETW_s - self%Tref_s) / 10.0_rk)
          end if
          !<--- jsasaki 2026-10-07
-
-         ! SR2: the layer-1 share (legacy: the constant p_sr_1)
-         share_1 = self%p_sr_1
-         if (self%sr2_on .and. self%isw_bed_redox == 0) then
-            f_ex = 1.0_rk
-            if (self%O2_thr_sr > 0.0_rk .or. self%NO3_thr_sr > 0.0_rk) then
-               _GET_HORIZONTAL_(self%id_poro, poro)
-               if (.not. (poro > 0.0_rk) .or. .not. (D1m > 0.0_rk)) &
-                  call self%fatal_error('do_bottom', 'SR2: porosity and D1m must be positive')
-            end if
-            if (self%O2_thr_sr > 0.0_rk) f_ex = f_ex * max(0.0_rk, 1.0_rk - max(0.0_rk, O2_pel) / self%O2_thr_sr) &
-                                                    * max(0.0_rk, 1.0_rk - max(0.0_rk, G2o) / (poro * D1m) / self%O2_thr_sr)
-            if (self%NO3_thr_sr > 0.0_rk) then
-               _GET_HORIZONTAL_(self%id_NO3_1, NO3_1)
-               f_ex = f_ex * max(0.0_rk, 1.0_rk - max(0.0_rk, NO3_1) / (poro * D1m) / self%NO3_thr_sr)
-            end if
-            if (self%PAR_thr_sr > 0.0_rk) then
-               ! jsasaki 2026-10-11: Stage Z bed light switch
-               if (self%isw_par_bot == 1) then
-                  _GET_HORIZONTAL_(self%id_par_bot, par)
-               else
-                  _GET_(self%id_par, par)
-               end if
-               f_ex = f_ex * max(0.0_rk, 1.0_rk - max(0.0_rk, par) / self%PAR_thr_sr)
-            end if
-            share_1 = self%p_sr_1 * min(1.0_rk, max(0.0_rk, f_ex))
-            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_sr_share_1, share_1)
-         end if
-
-         ! jsasaki 2026-12-03: H1 produces sulfide in layer 1; H2 uses the native deep source.
-         sr_1 = share_1 * R_sulfate_red
-         sr_deep = (1.0_rk - share_1) * R_sulfate_red
-         if (self%isw_bed_redox == 1) then
-            _GET_HORIZONTAL_(self%id_redox_c_so4(1),sulfate_c(1))
-            _GET_HORIZONTAL_(self%id_redox_c_so4(2),sulfate_c(2))
-            sr_1 = 0.5_rk*sulfate_c(1)
-            sr_deep = 0.5_rk*sulfate_c(2)
-            R_sulfate_red = sr_1 + sr_deep
-            if (self%sr2_on) then
-               share_1 = 0.0_rk
-               if (R_sulfate_red > 0.0_rk) share_1 = sr_1/R_sulfate_red
-               _SET_HORIZONTAL_DIAGNOSTIC_(self%id_sr_share_1,share_1)
-            end if
-         end if
 
          ! ============================================================
          ! LAYER 1: H2S and S0 oxidation (limited by O2 availability)
@@ -1149,6 +1121,173 @@ contains
          ! S0 + 1.5 O2 -> SO4 (removed from system)
          ! jsasaki 2026-10-07: unification family D: fT_s0 = 1 unless isw_temp_s = 1
          R_S0_ox_1 = self%K_S0_ox * S0_1 * f_O2 * fT_s0
+
+         !---> jsasaki 2026-10-07: unification family D wave 2 part 2 (isw_fe = 1): the MUSE iron cycle (benthos_iron_laws)
+         ! on the three ERSEM layers. Layer thicknesses D1m, D2m-D1m, Dtot-D2m; pore-water concentrations are the layer
+         ! inventories over poro x thickness (G2o: oxygen exists in layer 1 only, ERSEM's last_layer 1; nitrate in layers
+         ! 1-2); Fe pools are column means (inventory/Dtot, no vertical Fe resolution). The extents are per bulk volume and are
+         ! multiplied by the layer thickness. K_FeS_ben is switched off (the FeS pool and its saturation law replace it) and
+         ! the interface H2S and S0 oxidation use MUSE's bimolecular laws on the layer-1 pore-water O2 instead of the
+         ! bottom-water-O2 Hill, the PAR gate and the G2o/D1m Monod.
+         if (self%isw_fe == 1) then
+            _GET_HORIZONTAL_(self%id_poro, poro)
+            Dtot_fe = interfaces(3)
+            if (.not. (poro > 0.0_rk .and. poro < 1.0_rk .and. Dtot_fe > 0.0_rk .and. Dtot_fe < huge(1.0_rk) &
+                       .and. abs(d1_state) < huge(1.0_rk) .and. abs(d2_state) < huge(1.0_rk))) &
+               call self%fatal_error('do_bottom', 'isw_fe: porosity must be in (0,1), the column depth and interfaces finite and positive')
+            _GET_HORIZONTAL_(self%id_Fe2, Fe2_t)
+            _GET_HORIZONTAL_(self%id_Fe3, Fe3_t)
+            _GET_HORIZONTAL_(self%id_FeS, FeS_t)
+            _GET_HORIZONTAL_(self%id_FeS2, FeS2_t)
+            _GET_HORIZONTAL_(self%id_S0f(2), S0_2f)
+            _GET_HORIZONTAL_(self%id_S0f(3), S0_3)
+            _GET_HORIZONTAL_(self%id_NO3_1, NO3_1)
+            S0_2f = max(0.0_rk, S0_2f)
+            S0_3 = max(0.0_rk, S0_3)
+            NO3_1 = max(0.0_rk, NO3_1)
+            Fe2_b = max(0.0_rk, Fe2_t) / Dtot_fe
+            Fe3_b = max(0.0_rk, Fe3_t) / Dtot_fe
+            FeS_b = max(0.0_rk, FeS_t) / Dtot_fe
+            FeS2_b = max(0.0_rk, FeS2_t) / Dtot_fe
+            ! review round 1 #1, #2: the layer thicknesses are the true ones (they sum to Dtot); only the DENOMINATOR of a
+            ! concentration is floored (hc, as the legacy code floors D1m at 0.1 mm), the reaction volume is not enlarged
+            ! jsasaki 2026-12-03: astra review t46 #1: use ordered reaction volumes in both modes.
+            hl_fe = [D1m,D2m-D1m,Dtot_fe-D2m]
+            hc_fe = max(hl_fe, 0.0001_rk)
+            S0_l = (/ S0_1, S0_2f, S0_3 /)
+            qH2S_l = 0.0_rk; qO2_l = 0.0_rk; qNO3_l = 0.0_rk; S0b = 0.0_rk
+            do ilay_fe = 1, 3
+               if (hl_fe(ilay_fe) > 0.0_rk) S0b(ilay_fe) = S0_l(ilay_fe) / hc_fe(ilay_fe)
+            end do
+            if (hl_fe(1) > 0.0_rk) then
+               qH2S_l(1) = H2S_1 / (poro * hc_fe(1))
+               qO2_l(1) = G2o / (poro * hc_fe(1))
+               qNO3_l(1) = NO3_1 / (poro * hc_fe(1))
+            end if
+            if (hl_fe(2) > 0.0_rk) then
+               qH2S_l(2) = H2S_2 / (poro * hc_fe(2))
+               qNO3_l(2) = NO3_2 / (poro * hc_fe(2))
+            end if
+            if (hl_fe(3) > 0.0_rk) qH2S_l(3) = H2S_3 / (poro * hc_fe(3))
+            rl = 0.0_rk
+            do ilay_fe = 1, 3
+               if (hl_fe(ilay_fe) > 0.0_rk) then
+                  call iron_extents(self%fep, ETW_s, poro, Fe2_b, Fe3_b, FeS_b, FeS2_b, S0b(ilay_fe), &
+                                    qH2S_l(ilay_fe), qO2_l(ilay_fe), rx)
+                  rl(:, ilay_fe) = rx * hl_fe(ilay_fe)
+               end if
+            end do
+            ! the sulfur oxidation laws of MUSE (R6, R7, R8) in place of the O2 / PAR gate
+            call sulfur_ox_extents(self%k_hs_tot, 1.0_rk - self%f_ox_direct, self%k_s0ox, self%q10_hs, self%q10_s0ox, &
+                                   ETW_s, poro, S0b(1), qH2S_l(1), qO2_l(1), r10_fe, r11_fe, r12_fe)
+            R_H2S_ox_1 = (r10_fe + r11_fe) * hl_fe(1)
+            R_ox_direct = self%f_ox_direct * R_H2S_ox_1
+            R_ox_to_S0 = R_H2S_ox_1 - R_ox_direct
+            R_S0_ox_1 = r12_fe * hl_fe(1)
+         end if
+         !<--- jsasaki 2026-10-07
+
+         ! jsasaki 2026-12-03: astra review t49 #1: use only starting-state aerobic extents.
+         if (self%isw_fe == 1) call iron_stoich(sm)
+         if (self%isw_o2_inventory_limit == 1) then
+            bed_o2_demand = 0.5_rk * R_ox_to_S0 + 2.0_rk * R_ox_direct + 1.5_rk * R_S0_ox_1
+            if (self%isw_fe == 1) bed_o2_demand = bed_o2_demand - sum(sm(sO2,1:7) * rl(1:7,1))
+            if (kinetics_only) then
+               _SET_HORIZONTAL_DIAGNOSTIC_(self%id_kinetic_o2,bed_o2_demand)
+               exit cell
+            end if
+
+            o2_budget = -1.0_rk
+            if (_AVAILABLE_HORIZONTAL_(self%id_o2_budget)) _GET_HORIZONTAL_(self%id_o2_budget,o2_budget)
+            bed_o2_factor = 1.0_rk
+            if (_AVAILABLE_HORIZONTAL_(self%id_o2_scale)) then
+               _GET_HORIZONTAL_(self%id_o2_scale,bed_o2_factor)
+            else if (hd > 0.0_rk .and. bed_o2_demand > 0.0_rk) then
+               bed_o2_factor = min(1.0_rk, (bed_o2_stock_fraction * G2o / hd) / bed_o2_demand)
+            end if
+            f_O2 = f_O2 * bed_o2_factor
+            R_H2S_ox_1 = R_H2S_ox_1 * bed_o2_factor
+            R_ox_direct = R_ox_direct * bed_o2_factor
+            R_ox_to_S0 = R_ox_to_S0 * bed_o2_factor
+            R_S0_ox_1 = R_S0_ox_1 * bed_o2_factor
+            if (self%isw_fe == 1) then
+               rl(jFEOX,1) = rl(jFEOX,1) * bed_o2_factor
+               rl(jFESOX,1) = rl(jFESOX,1) * bed_o2_factor
+               rl(jPYOX,1) = rl(jPYOX,1) * bed_o2_factor
+            end if
+            bed_o2_demand = bed_o2_demand * bed_o2_factor
+
+            o2_excess = 0.0_rk
+            if (o2_budget >= 0.0_rk) then
+               _GET_HORIZONTAL_(self%id_respiration_o2,respiration_o2)
+               nitrification_o2 = 0.0_rk
+               if (_AVAILABLE_HORIZONTAL_(self%id_nitrification_o2)) then
+                  _GET_HORIZONTAL_(self%id_nitrification_o2,nitrification_o2)
+               end if
+               o2_excess = max(0.0_rk,respiration_o2 + nitrification_o2 + bed_o2_demand - o2_budget)
+            end if
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_bed_o2_excess,o2_excess)
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_bed_o2_demand,bed_o2_demand)
+         end if
+
+         ! Get remineralization rate from H2 bacteria
+         remin_rate = 0.0_rk
+         if (self%isw_bed_redox == 0) then
+            _GET_HORIZONTAL_(self%id_remin_rate, remin_rate)
+         end if
+
+         remin_rate = max(0.0_rk, remin_rate)
+
+         ! ============================================================
+         ! LAYER 3: Sulfate reduction (always active - Layer 3 is anoxic)
+         ! ============================================================
+         ! H2S production is proportional to anaerobic OM remineralization
+         ! Stoichiometry: 53 SO4 per 106 C -> 0.5 mol S per mol C
+         ! remin_rate is in mg C/m^2/d (from H2/fHG3c); convert to mmol C via CMass
+         R_sulfate_red = self%K_H2S_prod * remin_rate / CMass
+         ! SR2: the layer-1 share (legacy: the constant p_sr_1)
+         share_1 = self%p_sr_1
+         if (self%sr2_on .and. self%isw_bed_redox == 0) then
+            f_ex = 1.0_rk
+            if (self%O2_thr_sr > 0.0_rk .or. self%NO3_thr_sr > 0.0_rk) then
+               _GET_HORIZONTAL_(self%id_poro, poro)
+               if (.not. (poro > 0.0_rk) .or. .not. (D1m > 0.0_rk)) &
+                  call self%fatal_error('do_bottom', 'SR2: porosity and D1m must be positive')
+            end if
+            if (self%O2_thr_sr > 0.0_rk) f_ex = f_ex * max(0.0_rk, 1.0_rk - max(0.0_rk, O2_pel) / self%O2_thr_sr) &
+                                                    * max(0.0_rk, 1.0_rk - max(0.0_rk, G2o) / (poro * D1m) / self%O2_thr_sr)
+            if (self%NO3_thr_sr > 0.0_rk) then
+               _GET_HORIZONTAL_(self%id_NO3_1, NO3_1)
+               f_ex = f_ex * max(0.0_rk, 1.0_rk - max(0.0_rk, NO3_1) / (poro * D1m) / self%NO3_thr_sr)
+            end if
+            if (self%PAR_thr_sr > 0.0_rk) then
+               ! jsasaki 2026-10-11: Stage Z bed light switch
+               if (self%isw_par_bot == 1) then
+                  _GET_HORIZONTAL_(self%id_par_bot, par)
+               else
+                  _GET_(self%id_par, par)
+               end if
+               f_ex = f_ex * max(0.0_rk, 1.0_rk - max(0.0_rk, par) / self%PAR_thr_sr)
+            end if
+            share_1 = self%p_sr_1 * min(1.0_rk, max(0.0_rk, f_ex))
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_sr_share_1, share_1)
+         end if
+
+         ! jsasaki 2026-12-03: H1 produces sulfide in layer 1; H2 uses the native deep source.
+         sr_1 = share_1 * R_sulfate_red
+         sr_deep = (1.0_rk - share_1) * R_sulfate_red
+         if (self%isw_bed_redox == 1) then
+            _GET_HORIZONTAL_(self%id_redox_c_so4(1),sulfate_c(1))
+            _GET_HORIZONTAL_(self%id_redox_c_so4(2),sulfate_c(2))
+            sr_1 = 0.5_rk*sulfate_c(1)
+            sr_deep = 0.5_rk*sulfate_c(2)
+            R_sulfate_red = sr_1 + sr_deep
+            if (self%sr2_on) then
+               share_1 = 0.0_rk
+               if (R_sulfate_red > 0.0_rk) share_1 = sr_1/R_sulfate_red
+               _SET_HORIZONTAL_DIAGNOSTIC_(self%id_sr_share_1,share_1)
+            end if
+         end if
 
          ! S0 burial (settling into deeper sediment, irreversible removal)
          ! Elemental sulfur settles/buries into anoxic layers where it may
@@ -1273,68 +1412,7 @@ contains
             _SET_HORIZONTAL_DIAGNOSTIC_(self%id_water_o2_remaining, water_o2_remaining)
          end if
 
-         !---> jsasaki 2026-10-07: unification family D wave 2 part 2 (isw_fe = 1): the MUSE iron cycle (benthos_iron_laws)
-         ! on the three ERSEM layers. Layer thicknesses D1m, D2m-D1m, Dtot-D2m; pore-water concentrations are the layer
-         ! inventories over poro x thickness (G2o: oxygen exists in layer 1 only, ERSEM's last_layer 1; nitrate in layers
-         ! 1-2); Fe pools are column means (inventory/Dtot, no vertical Fe resolution). The extents are per bulk volume and are
-         ! multiplied by the layer thickness. K_FeS_ben is switched off (the FeS pool and its saturation law replace it) and
-         ! the interface H2S and S0 oxidation use MUSE's bimolecular laws on the layer-1 pore-water O2 instead of the
-         ! bottom-water-O2 Hill, the PAR gate and the G2o/D1m Monod.
          if (self%isw_fe == 1) then
-            _GET_HORIZONTAL_(self%id_poro, poro)
-            Dtot_fe = interfaces(3)
-            if (.not. (poro > 0.0_rk .and. poro < 1.0_rk .and. Dtot_fe > 0.0_rk .and. Dtot_fe < huge(1.0_rk) &
-                       .and. abs(d1_state) < huge(1.0_rk) .and. abs(d2_state) < huge(1.0_rk))) &
-               call self%fatal_error('do_bottom', 'isw_fe: porosity must be in (0,1), the column depth and interfaces finite and positive')
-            _GET_HORIZONTAL_(self%id_Fe2, Fe2_t)
-            _GET_HORIZONTAL_(self%id_Fe3, Fe3_t)
-            _GET_HORIZONTAL_(self%id_FeS, FeS_t)
-            _GET_HORIZONTAL_(self%id_FeS2, FeS2_t)
-            _GET_HORIZONTAL_(self%id_S0f(2), S0_2f)
-            _GET_HORIZONTAL_(self%id_S0f(3), S0_3)
-            _GET_HORIZONTAL_(self%id_NO3_1, NO3_1)
-            S0_2f = max(0.0_rk, S0_2f)
-            S0_3 = max(0.0_rk, S0_3)
-            NO3_1 = max(0.0_rk, NO3_1)
-            Fe2_b = max(0.0_rk, Fe2_t) / Dtot_fe
-            Fe3_b = max(0.0_rk, Fe3_t) / Dtot_fe
-            FeS_b = max(0.0_rk, FeS_t) / Dtot_fe
-            FeS2_b = max(0.0_rk, FeS2_t) / Dtot_fe
-            ! review round 1 #1, #2: the layer thicknesses are the true ones (they sum to Dtot); only the DENOMINATOR of a
-            ! concentration is floored (hc, as the legacy code floors D1m at 0.1 mm), the reaction volume is not enlarged
-            ! jsasaki 2026-12-03: astra review t46 #1: use ordered reaction volumes in both modes.
-            hl_fe = [D1m,D2m-D1m,Dtot_fe-D2m]
-            hc_fe = max(hl_fe, 0.0001_rk)
-            S0_l = (/ S0_1, S0_2f, S0_3 /)
-            qH2S_l = 0.0_rk; qO2_l = 0.0_rk; qNO3_l = 0.0_rk; S0b = 0.0_rk
-            do ilay_fe = 1, 3
-               if (hl_fe(ilay_fe) > 0.0_rk) S0b(ilay_fe) = S0_l(ilay_fe) / hc_fe(ilay_fe)
-            end do
-            if (hl_fe(1) > 0.0_rk) then
-               qH2S_l(1) = H2S_1 / (poro * hc_fe(1))
-               qO2_l(1) = G2o / (poro * hc_fe(1))
-               qNO3_l(1) = NO3_1 / (poro * hc_fe(1))
-            end if
-            if (hl_fe(2) > 0.0_rk) then
-               qH2S_l(2) = H2S_2 / (poro * hc_fe(2))
-               qNO3_l(2) = NO3_2 / (poro * hc_fe(2))
-            end if
-            if (hl_fe(3) > 0.0_rk) qH2S_l(3) = H2S_3 / (poro * hc_fe(3))
-            rl = 0.0_rk
-            do ilay_fe = 1, 3
-               if (hl_fe(ilay_fe) > 0.0_rk) then
-                  call iron_extents(self%fep, ETW_s, poro, Fe2_b, Fe3_b, FeS_b, FeS2_b, S0b(ilay_fe), &
-                                    qH2S_l(ilay_fe), qO2_l(ilay_fe), rx)
-                  rl(:, ilay_fe) = rx * hl_fe(ilay_fe)
-               end if
-            end do
-            ! the sulfur oxidation laws of MUSE (R6, R7, R8) in place of the O2 / PAR gate
-            call sulfur_ox_extents(self%k_hs_tot, 1.0_rk - self%f_ox_direct, self%k_s0ox, self%q10_hs, self%q10_s0ox, &
-                                   ETW_s, poro, S0b(1), qH2S_l(1), qO2_l(1), r10_fe, r11_fe, r12_fe)
-            R_H2S_ox_1 = (r10_fe + r11_fe) * hl_fe(1)
-            R_ox_direct = self%f_ox_direct * R_H2S_ox_1
-            R_ox_to_S0 = R_H2S_ox_1 - R_ox_direct
-            R_S0_ox_1 = r12_fe * hl_fe(1)
             R_FeS_1 = 0.0_rk; R_FeS_2 = 0.0_rk; R_FeS_3 = 0.0_rk; R_FeS_ben = 0.0_rk
             ! jsasaki 2026-12-03: in cascade mode these extents have already been partitioned upstream.
             if (self%isw_bed_redox == 1) then
@@ -1359,52 +1437,7 @@ contains
                if (.not. hl_fe(3) > 0.0_rk) xC3 = 0.0_rk
             end if
          end if
-         !<--- jsasaki 2026-10-07
 
-         ! ============================================================
-         ! Set ODEs
-         ! ============================================================
-         ! jsasaki 2026-12-03: share one layer-1 O2 budget across distinct oxidation reactions.
-         ! Apply the same factor to the extents before booking any substrates, products or diagnostics.
-         if (self%isw_fe == 1) call iron_stoich(sm)
-         if (self%isw_o2_inventory_limit == 1) then
-            bed_o2_demand = 0.5_rk * R_ox_to_S0 + 2.0_rk * R_ox_direct + 1.5_rk * R_S0_ox_1
-            if (self%isw_fe == 1) bed_o2_demand = bed_o2_demand - sum(sm(sO2,1:7) * rl(1:7,1))
-            ! jsasaki 2026-12-03: cap sulfur and iron together using the unspent part of G2.
-            o2_budget = -1.0_rk
-            if (_AVAILABLE_HORIZONTAL_(self%id_o2_budget)) then
-               _GET_HORIZONTAL_(self%id_o2_budget,o2_budget)
-            end if
-            if (o2_budget >= 0.0_rk) then
-               _GET_HORIZONTAL_(self%id_respiration_o2,respiration_o2)
-               nitrification_o2 = 0.0_rk
-               if (_AVAILABLE_HORIZONTAL_(self%id_nitrification_o2)) then
-                  _GET_HORIZONTAL_(self%id_nitrification_o2,nitrification_o2)
-               end if
-               o2_remaining = max(0.0_rk,o2_budget - respiration_o2 - nitrification_o2)
-            else if (hd > 0.0_rk) then
-               o2_remaining = bed_o2_stock_fraction * G2o / hd
-            end if
-            if (hd > 0.0_rk .and. bed_o2_demand > 0.0_rk) then
-               bed_o2_factor = min(1.0_rk, o2_remaining / bed_o2_demand)
-               f_O2 = f_O2 * bed_o2_factor
-               R_H2S_ox_1 = R_H2S_ox_1 * bed_o2_factor
-               R_ox_direct = R_ox_direct * bed_o2_factor
-               R_ox_to_S0 = R_ox_to_S0 * bed_o2_factor
-               R_S0_ox_1 = R_S0_ox_1 * bed_o2_factor
-               if (self%isw_fe == 1) then
-                  rl(jFEOX,1) = rl(jFEOX,1) * bed_o2_factor
-                  rl(jFESOX,1) = rl(jFESOX,1) * bed_o2_factor
-                  rl(jPYOX,1) = rl(jPYOX,1) * bed_o2_factor
-               end if
-               bed_o2_demand = bed_o2_demand * bed_o2_factor
-            end if
-            o2_excess = 0.0_rk
-            if (o2_budget >= 0.0_rk) &
-               o2_excess = max(0.0_rk,respiration_o2 + nitrification_o2 + bed_o2_demand - o2_budget)
-            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_bed_o2_excess,o2_excess)
-            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_bed_o2_demand, bed_o2_demand)
-         end if
          ! jsasaki 2026-12-03: negative sulfate uptake; oxidation returns sulfate to the same reservoir.
          ! jsasaki 2026-12-03: astra review t46 #2: legacy mode reports zero sulfate exchange.
          sulfate_exchange = 0.0_rk
@@ -1743,9 +1776,10 @@ contains
          end if
          !<--- jsasaki 2026-10-18
 
+      end block cell
       _HORIZONTAL_LOOP_END_
 
-   end subroutine do_bottom
+   end subroutine evaluate_bottom
 
    ! jsasaki 2026-12-03: MUSE anaerobic weights, normalized only when their sum exceeds one.
    subroutine redox_weights_do_bottom(self, _ARGUMENTS_DO_BOTTOM_)

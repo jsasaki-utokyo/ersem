@@ -30,9 +30,9 @@ module ersem_benthic_bacteria
       ! jsasaki 2026-12-03: read the inventory separately from the per-layer flux target
       type (type_horizontal_dependency_id) :: id_o2_bed
       integer :: isw_bed_o2lim
-      ! jsasaki 2026-12-03: the aerobic bacteria draw from G2 after the fauna.
-      type(type_horizontal_dependency_id) :: id_o2_budget, id_fauna_o2
-      type(type_horizontal_diagnostic_variable_id) :: id_bed_o2_use
+      ! jsasaki 2026-12-03: astra review t49 #1: allocate G2 to the aerobic fraction only.
+      type(type_horizontal_dependency_id) :: id_o2_scale
+      type(type_horizontal_diagnostic_variable_id) :: id_bed_o2_use, id_kinetic_o2
       real(rk) :: o2_bed_half
       ! jsasaki 2026-12-03: the sulfur model supplies the anaerobic weights when the cascade is on.
       integer :: redox_layer
@@ -78,6 +78,7 @@ module ersem_benthic_bacteria
    contains
       procedure :: initialize
       procedure :: do_bottom
+      procedure :: do_horizontal
    end type
 
 contains
@@ -299,8 +300,12 @@ contains
       end if
       ! jsasaki 2026-12-03: the K6 target of anaerobic bacteria is outside this budget.
       if (self%redox_layer == 1) then
-         call self%register_dependency(self%id_o2_budget,bed_o2_budget,required=.false.)
-         call self%register_dependency(self%id_fauna_o2,bed_fauna_o2_demand,domain=domain_bottom)
+         ! jsasaki 2026-12-03: astra review t49 #1: publish only the aerobic kinetic demand.
+         call self%register_dependency(self%id_o2_scale,bed_o2_scale,required=.false.)
+         call set_dependency_flag(self%id_o2_scale%link%original,source_do_horizontal,dependency_flag_stale)
+         call self%register_diagnostic_variable(self%id_kinetic_o2,'kinetic_o2_demand','mmol O_2/m^2/d', &
+            'aerobic respiration demand before G2 allocation',domain=domain_bottom,source=source_do_horizontal)
+         call self%add_to_aggregate_variable(bed_kinetic_o2_demand,self%id_kinetic_o2)
          call self%register_diagnostic_variable(self%id_bed_o2_use,'bed_o2_use','mmol O_2/m^2/d', &
             'realized aerobic respiration oxygen demand', &
             output=output_none,domain=domain_bottom,source=source_do_bottom)
@@ -419,6 +424,19 @@ contains
 
       class (type_ersem_benthic_bacteria),intent(in) :: self
       _DECLARE_ARGUMENTS_DO_BOTTOM_
+      call evaluate_bottom(self,_ARGUMENTS_DO_BOTTOM_,.false.)
+   end subroutine do_bottom
+
+   subroutine do_horizontal(self,_ARGUMENTS_HORIZONTAL_)
+      class(type_ersem_benthic_bacteria), intent(in) :: self
+      _DECLARE_ARGUMENTS_HORIZONTAL_
+      call evaluate_bottom(self,_ARGUMENTS_HORIZONTAL_,.true.)
+   end subroutine do_horizontal
+
+   subroutine evaluate_bottom(self,_ARGUMENTS_DO_BOTTOM_,kinetics_only)
+      class(type_ersem_benthic_bacteria), intent(in) :: self
+      _DECLARE_ARGUMENTS_DO_BOTTOM_
+      logical, intent(in) :: kinetics_only
 
       integer :: ifood
       real(rk) :: Hc,HcP,fHc,fHn,fHp
@@ -437,14 +455,15 @@ contains
       real(rk) :: o2_bed, f_o2_bed   ! jsasaki 2026-12-03: layer-1 O2 and its Monod factor
       ! jsasaki 2026-12-03: share of potential respiration realized on each acceptor.
       real(rk) :: redox_weight(3), oxic_share, potential_c, oxygen_sink
-      real(rk) :: o2_budget, fauna_o2, overflow_oxic_share, overflow_fraction, overflow_o2
-      real(rk) :: realized_aerobic_c
+      real(rk) :: oxygen_scale, aerobic_fraction, overflow_kinetic_c, overflow_o2
+      real(rk) :: realized_aerobic_c, assimilated_c, assimilated_n, assimilated_p
       logical :: cascade
       integer :: acceptor
 
       cascade = _AVAILABLE_HORIZONTAL_(self%id_redox_weight(redox_no3))
 
       _HORIZONTAL_LOOP_BEGIN_
+      cell: block
 
          ! Retrieve bacterial carbon
          _GET_HORIZONTAL_(self%id_c,HcP)
@@ -572,25 +591,36 @@ contains
             f_O2_resp = oxic_share + sum(redox_weight)
          end if
 
-         ! jsasaki 2026-12-03: limit the entire aerobic extent before assigning biomass, DIC and O2.
-         o2_budget = -1.0_rk
-         if (self%redox_layer == 1) then
-            if (_AVAILABLE_HORIZONTAL_(self%id_o2_budget)) then
-               _GET_HORIZONTAL_(self%id_o2_budget,o2_budget)
-               if (o2_budget >= 0.0_rk) then
-                  _GET_HORIZONTAL_(self%id_fauna_o2,fauna_o2)
-                  o2_budget = max(0.0_rk,o2_budget - fauna_o2)
-               end if
+         assimilated_c = sum(fQc*(1._rk-self%food%pue))
+         potential_c = assimilated_c
+         if (self%isw_diag /= 1) potential_c = self%pur * fQIHc + self%sr * HcP * eT
+
+         ! jsasaki 2026-12-03: astra review t49 #1: only the aerobic extent is scaled.
+         aerobic_fraction = (1.0_rk-self%p_sulf)*f_O2_resp
+         if (cascade) aerobic_fraction = oxic_share
+         oxygen_scale = 1.0_rk
+         if (.not. kinetics_only .and. self%redox_layer == 1) then
+            if (_AVAILABLE_HORIZONTAL_(self%id_o2_scale)) _GET_HORIZONTAL_(self%id_o2_scale,oxygen_scale)
+         end if
+         overflow_kinetic_c = 0.0_rk
+         if (self%isw_diag /= 1) then
+            assimilated_n = sum(fQn*(1._rk-self%food%pue)) + fK4Hn
+            assimilated_p = sum(fQp*(1._rk-self%food%pue)) + fK1Hp
+            if (self%isw_overflow == 1) then
+               fHc = assimilated_c - potential_c * f_O2_resp
+               overflow_kinetic_c = max(0.0_rk,fHc - assimilated_n/self%qnc,fHc - assimilated_p/self%qpc)
             end if
          end if
-         if (self%isw_diag == 1) then
-            potential_c = sum(fQc*(1._rk-self%food%pue))
-         else
-            potential_c = self%pur * fQIHc + self%sr * HcP * eT
+         if (kinetics_only) then
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_kinetic_o2, &
+               (potential_c + overflow_kinetic_c)*aerobic_fraction/CMass)
+            exit cell
          end if
-         overflow_oxic_share = oxic_share
-         overflow_fraction = f_O2_resp
-         call limit_aerobic_respiration(potential_c,o2_budget,cascade,self%p_sulf,oxic_share,f_O2_resp)
+         if (oxygen_scale < 1.0_rk) then
+            f_O2_resp = (f_O2_resp - aerobic_fraction) + aerobic_fraction*oxygen_scale
+            aerobic_fraction = aerobic_fraction*oxygen_scale
+            oxic_share = oxic_share*oxygen_scale
+         end if
          realized_aerobic_c = oxic_share*potential_c
 
          ! Diagnostic bacteria use the same extent for substrate C/N/P and remineralization.
@@ -600,7 +630,7 @@ contains
             ! all uptake is mineralised once, except the excreted fraction pue (back to Q1 as in the legacy law)
             fHG3c = sum(fQc*(1._rk-self%food%pue))
             oxygen_sink = -(1.0_rk-self%p_sulf)*fHG3c/CMass
-            if (cascade) oxygen_sink = -oxic_share*potential_c/CMass
+            if (cascade .or. oxygen_scale < 1.0_rk) oxygen_sink = -aerobic_fraction*potential_c/CMass
             _SET_BOTTOM_ODE_(self%id_G2o,oxygen_sink)
             _SET_BOTTOM_ODE_(self%id_G3c, fHG3c/CMass)
             _SET_HORIZONTAL_DIAGNOSTIC_(self%id_fHG3c,fHG3c)
@@ -656,7 +686,7 @@ contains
          !<--- jsasaki 2026-10-07
          fHG3c = potential_c * f_O2_resp
          oxygen_sink = -(1.0_rk-self%p_sulf)*fHG3c/CMass
-         if (cascade) oxygen_sink = -oxic_share*potential_c/CMass
+         if (cascade .or. oxygen_scale < 1.0_rk) oxygen_sink = -aerobic_fraction*potential_c/CMass
          _SET_BOTTOM_ODE_(self%id_G2o,oxygen_sink)
          _SET_BOTTOM_ODE_(self%id_G3c, fHG3c/CMass)
          if (self%isw_ledger == 1) then
@@ -683,9 +713,9 @@ contains
          ! Non-balanced fluxes of carbon, nitrogen and phosphorus in biomass.
          ! That includes all fluxes (uptake of organic matter and nutrients, respiration) except mortality,
          ! which is stoichiometrically balanced already.
-         fHc = sum(fQc*(1._rk-self%food%pue)) - fHG3c
-         fHn = sum(fQn*(1._rk-self%food%pue)) + fK4Hn
-         fHp = sum(fQp*(1._rk-self%food%pue)) + fK1Hp
+         fHc = assimilated_c - fHG3c
+         fHn = assimilated_n
+         fHp = assimilated_p
 
          ! Compute excess carbon flux, given that the maximum realizable carbon flux needs to be balanced by corresponding nitrogen and phosphorus fluxes to maintain constant stoichiometry.
          excess_c = max(max(fHc - fHp/self%qpc, fHc - fHn/self%qnc), 0.0_rk)
@@ -717,17 +747,15 @@ contains
          else
             ! review round 1 #2: the overflow respiration carries the same oxygen limit as every other respiration; the part
             ! the limit refuses returns to POM (conserving), so no unsupported carbon is oxidised
-            ! jsasaki 2026-12-03: overflow uses the oxygen left after maintenance and uptake respiration.
-            if (o2_budget >= 0.0_rk) &
-               call limit_aerobic_respiration(excess_c,max(0.0_rk,o2_budget + oxygen_sink), &
-                  cascade,self%p_sulf,overflow_oxic_share,overflow_fraction)
-            excess_resp = overflow_fraction * excess_c
+            ! Only the starting-state quota overflow can respire. Extra retained C goes to POM.
+            if (oxygen_scale == 1.0_rk) overflow_kinetic_c = excess_c
+            excess_resp = f_O2_resp * overflow_kinetic_c
             _SET_BOTTOM_ODE_(self%id_Q6c,(excess_c - excess_resp)/CMass)
             overflow_o2 = -(1.0_rk-self%p_sulf)*excess_resp/CMass
+            if (cascade .or. oxygen_scale < 1.0_rk) overflow_o2 = -aerobic_fraction*overflow_kinetic_c/CMass
             if (cascade) then
-               overflow_o2 = -overflow_oxic_share*excess_c/CMass
-               realized_aerobic_c = realized_aerobic_c + overflow_oxic_share*excess_c
-               potential_c = potential_c + excess_c
+               realized_aerobic_c = realized_aerobic_c + oxic_share*overflow_kinetic_c
+               potential_c = potential_c + overflow_kinetic_c
             end if
             _SET_BOTTOM_ODE_(self%id_G2o,overflow_o2)
             oxygen_sink = oxygen_sink + overflow_o2
@@ -775,26 +803,10 @@ contains
             _SET_HORIZONTAL_DIAGNOSTIC_(self%id_redox_c(acceptor),redox_weight(acceptor)*potential_c/CMass)
          end do
 
+      end block cell
       _HORIZONTAL_LOOP_END_
 
-   end subroutine do_bottom
+   end subroutine evaluate_bottom
 
-   ! jsasaki 2026-12-03: scale respiration by the remaining rate of oxygen supply.
-   ! Keep the T46 anaerobic extents at their kinetic values.
-   subroutine limit_aerobic_respiration(carbon,o2_budget,cascade,p_sulf,oxic_share,resp_fraction)
-      real(rk), intent(in) :: carbon, o2_budget, p_sulf
-      logical, intent(in) :: cascade
-      real(rk), intent(inout) :: oxic_share, resp_fraction
-      real(rk) :: limited_share
-
-      if (o2_budget < 0.0_rk .or. carbon <= 0.0_rk) return
-      if (cascade) then
-         limited_share = min(oxic_share,o2_budget * CMass / carbon)
-         if (limited_share < oxic_share) resp_fraction = (resp_fraction - oxic_share) + limited_share
-         oxic_share = limited_share
-      else if (p_sulf < 1.0_rk) then
-         resp_fraction = min(resp_fraction,o2_budget * CMass / ((1.0_rk - p_sulf) * carbon))
-      end if
-   end subroutine limit_aerobic_respiration
 
 end module

@@ -146,11 +146,16 @@ Upstream benthic nitrification used temperature and nitrate inhibition with opti
 T45 added a layer-1 oxygen dependence, but a finite Euler step could still exhaust G2 when the
 nitrification and respiration draws were added to T48 reoxidation.
 
-The layer-1 oxygen column (`G2`) now provides one reaction budget of `0.9 * max(G2, 0) / step_days`.
-Fauna draw first, each up to its `osup_share / max(1, sum(osup_share))` fraction of the budget.
-H1, nitrification and sulfur/iron reoxidation then draw in that order. Each receives the unspent
-budget after subtracting realized upstream debits. The allocation credits only the starting G2
-stock. The T48 sediment–water exchange continues to transfer its realized flux on both sides.
+<!-- jsasaki 2026-12-03: astra review t49 #1. -->
+
+For each Euler trial, the layer-1 oxygen column (`G2`) provides a rate budget
+`B = 0.9 * max(G2, 0) / step_days`. Fauna, H1 aerobic respiration, nitrification, and sulfur
+and iron reoxidation compute their kinetic oxygen demands from the same starting state.
+If their sum exceeds `B`, every aerobic extent is multiplied by `B / sum(D_i)`.
+Otherwise the kinetic extents are used in full. This is a numerical rule for competition
+over one inventory. The allocation has no separate fauna share ceiling. The optional
+`isw_osupply` fauna kinetics still use `osup_share` when enabled. The budget credits the
+starting G2 stock and the T48 sediment–water exchange transfers its realized flux on both sides.
 
 The same limited nitrification extent supplies nitrate and consumes ammonium, oxygen and alkalinity.
 Fauna and H1 use the limited respiration in their existing carbon and nutrient allocation. Carbon
@@ -165,5 +170,9 @@ phosphate. It now charges `urB1_O2` mmol O2 per mg of respired carbon, as in fee
 With `isw_o2lim: 1`, the rest-respiration oxygen factor multiplies `repw * biomass` before the
 rate is used for biomass loss, dissolved releases and oxygen consumption. Set
 `isw_winter_o2: 0` on the mesozooplankton instance to restore the old overwintering branch.
-Both T49 keys default to 1. See TB-FVCOM `box-ersem/docs/o2_remaining_bugs_t49.md` for the Tokyo Bay
+<!-- jsasaki 2026-12-03: astra review t49 #2. -->
+
+The winter threshold is exercised in saved output only where the overwintering branch is active
+and water O2 is at or below its configured threshold. The REDOX4 May smoke archive has zero such
+cell-time records. Both T49 keys default to 1. See TB-FVCOM `box-ersem/docs/o2_remaining_bugs_t49.md` for the Tokyo Bay
 configuration and verification.

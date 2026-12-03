@@ -65,10 +65,12 @@ module ersem_shared
    real(rk), parameter :: bed_o2_stock_fraction = 0.9_rk
    type(type_horizontal_standard_variable), parameter :: bed_o2_budget = &
       type_horizontal_standard_variable(name='bed_oxygen_budget',units='mmol O_2/m^2/d')
-   type(type_bulk_standard_variable), parameter :: bed_fauna_o2_share = &
-      type_bulk_standard_variable(name='bed_fauna_oxygen_share',units='-',aggregate_variable=.true.)
-   type(type_bulk_standard_variable), parameter :: bed_fauna_o2_demand = &
-      type_bulk_standard_variable(name='bed_fauna_oxygen_demand',units='mmol O_2/m^2/d',aggregate_variable=.true.)
+   ! jsasaki 2026-12-03: astra review t49 #1: collect kinetic demands before evaluating the scale.
+   type(type_bulk_standard_variable), parameter :: bed_kinetic_o2_demand = &
+      type_bulk_standard_variable(name='bed_kinetic_oxygen_demand', &
+                                  units='mmol O_2/m^2/d',aggregate_variable=.true.)
+   type(type_horizontal_standard_variable), parameter :: bed_o2_scale = &
+      type_horizontal_standard_variable(name='bed_oxygen_scale',units='-')
    type(type_bulk_standard_variable), parameter :: bed_respiration_o2_demand = &
       type_bulk_standard_variable(name='bed_respiration_oxygen_demand', &
                                   units='mmol O_2/m^2/d',aggregate_variable=.true.)

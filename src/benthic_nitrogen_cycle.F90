@@ -20,9 +20,9 @@ module ersem_benthic_nitrogen_cycle
       type(type_horizontal_diagnostic_variable_id) :: id_redox_denit(2), id_redox_dnra(2)
       type (type_horizontal_diagnostic_variable_id) :: id_jM3M4n,id_jM3G4n
       type (type_horizontal_diagnostic_variable_id) :: id_nrate
-      ! jsasaki 2026-12-03: nitrification uses the G2 oxygen remaining after respiration.
-      type(type_horizontal_dependency_id) :: id_o2_budget, id_respiration_o2
-      type(type_horizontal_diagnostic_variable_id) :: id_nitrification_o2
+      ! jsasaki 2026-12-03: astra review t49 #1: separate nitrification demand from oxygen use.
+      type(type_horizontal_dependency_id) :: id_o2_scale
+      type(type_horizontal_diagnostic_variable_id) :: id_nitrification_o2, id_kinetic_o2
       ! ledger counters (isw_ledger = 1 only; nippon-steel docs/119 FC1)
       integer :: isw_ledger
       type (type_horizontal_diagnostic_variable_id) :: id_ledger_nitrif_K3n,id_ledger_nitrif_K4n,id_ledger_nitrif_G2o,id_ledger_nitrif_benTA
@@ -38,6 +38,7 @@ module ersem_benthic_nitrogen_cycle
    contains
       procedure :: initialize
       procedure :: do_bottom
+      procedure :: do_horizontal
    end type
 
    type,extends(type_base_model),public :: type_ersem_K6_calculator
@@ -88,9 +89,12 @@ contains
          call self%request_coupling(self%id_o2_bed, sediment_layer_1_oxygen_inventory)
       end if
 
-      ! jsasaki 2026-12-03: publish the realized nitrification debit for reoxidation.
-      call self%register_dependency(self%id_o2_budget,bed_o2_budget,required=.false.)
-      call self%register_dependency(self%id_respiration_o2,bed_respiration_o2_demand,domain=domain_bottom)
+      ! jsasaki 2026-12-03: astra review t49 #1: calculate demand without allocation or denitrification.
+      call self%register_dependency(self%id_o2_scale,bed_o2_scale,required=.false.)
+      call set_dependency_flag(self%id_o2_scale%link%original,source_do_horizontal,dependency_flag_stale)
+      call self%register_diagnostic_variable(self%id_kinetic_o2,'kinetic_o2_demand','mmol O_2/m^2/d', &
+         'nitrification demand before G2 allocation',domain=domain_bottom,source=source_do_horizontal)
+      call self%add_to_aggregate_variable(bed_kinetic_o2_demand,self%id_kinetic_o2)
       call self%register_diagnostic_variable(self%id_nitrification_o2,'nitrification_o2_use','mmol O_2/m^2/d', &
          'realized nitrification oxygen demand',standard_variable=bed_nitrification_o2_demand, &
          output=output_none,source=source_do_bottom)
@@ -188,16 +192,32 @@ contains
       call child%register_diagnostic_variable(child%id_K6,'K6','mmol O_2/m^2','oxygen debt due to anaerobic respiration',act_as_state_variable=.true.,output=output_none,domain=domain_bottom,source=source_none)
       call self%register_dependency(self%id_K6_sms,'K6_sms','mmol O_2/m^2/s','sources-sinks of oxygen debt')
       call self%request_coupling('K6_sms','K6_calculator/K6_sms_tot')
+      call set_dependency_flag(self%id_K6_sms%link%original,source_do_horizontal,dependency_flag_stale)
+      call set_dependency_flag(self%id_redox_no3_c(1)%link%original,source_do_horizontal,dependency_flag_stale)
+      call set_dependency_flag(self%id_redox_no3_c(2)%link%original,source_do_horizontal,dependency_flag_stale)
    end subroutine initialize
 
    subroutine do_bottom(self,_ARGUMENTS_DO_BOTTOM_)
       class (type_ersem_benthic_nitrogen_cycle),intent(in) :: self
       _DECLARE_ARGUMENTS_DO_BOTTOM_
+      call evaluate_bottom(self,_ARGUMENTS_DO_BOTTOM_,.false.)
+   end subroutine do_bottom
+
+   subroutine do_horizontal(self,_ARGUMENTS_HORIZONTAL_)
+      class(type_ersem_benthic_nitrogen_cycle), intent(in) :: self
+      _DECLARE_ARGUMENTS_HORIZONTAL_
+      call evaluate_bottom(self,_ARGUMENTS_HORIZONTAL_,.true.)
+   end subroutine do_horizontal
+
+   subroutine evaluate_bottom(self,_ARGUMENTS_DO_BOTTOM_,kinetics_only)
+      class(type_ersem_benthic_nitrogen_cycle), intent(in) :: self
+      _DECLARE_ARGUMENTS_DO_BOTTOM_
+      logical, intent(in) :: kinetics_only
 
       real(rk) :: K3nP,K4nP,N4n
       real(rk) :: ETW,ph
       real(rk) :: Mu_m,eT,eN,Fph,jM4M3n,D1m
-      real(rk) :: K6_sms,layer2_thickness,K3n2
+      real(rk) :: K6_sms,layer2_thickness,K3n2,oxygen_scale
       real(rk) :: MU_m2,eN2,jMIno3,jM3M4n,jM3G4n
       real(rk) :: o2_bed   ! jsasaki 2026-12-03: layer-1 O2 for nitrification
       real(rk) :: no3_c(2), denit(2), dnra(2), no3_per_c, denit_fraction
@@ -208,6 +228,7 @@ contains
       no3_per_c = 4.0_rk/(5.0_rk*denit_fraction + 8.0_rk*(1.0_rk-denit_fraction))
 
       _HORIZONTAL_LOOP_BEGIN_
+      cell: block
          _GET_HORIZONTAL_(self%id_K3n,K3nP)
          _GET_HORIZONTAL_(self%id_K4n,K4nP)
          _GET_(self%id_N4n,N4n)
@@ -249,16 +270,13 @@ contains
             o2_bed = max(0.0_rk,o2_bed)/max(D1m,0.0001_rk)
             jM4M3n = jM4M3n * (o2_bed/(o2_bed + self%o2_bed_half))
          end if
-         ! jsasaki 2026-12-03: cap the extent itself so unused ammonium stays in the bed.
-         if (_AVAILABLE_HORIZONTAL_(self%id_o2_budget)) then
-            block
-               real(rk) :: o2_budget, respiration_o2
-               _GET_HORIZONTAL_(self%id_o2_budget,o2_budget)
-               if (o2_budget >= 0.0_rk .and. self%xno3 > 0.0_rk) then
-                  _GET_HORIZONTAL_(self%id_respiration_o2,respiration_o2)
-                  jM4M3n = min(jM4M3n, max(0.0_rk,o2_budget - respiration_o2) / self%xno3)
-               end if
-            end block
+         if (kinetics_only) then
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_kinetic_o2,max(0.0_rk,self%xno3*jM4M3n))
+            exit cell
+         end if
+         if (_AVAILABLE_HORIZONTAL_(self%id_o2_scale) .and. self%xno3 > 0.0_rk) then
+            _GET_HORIZONTAL_(self%id_o2_scale,oxygen_scale)
+            jM4M3n = jM4M3n * oxygen_scale
          end if
          _SET_HORIZONTAL_DIAGNOSTIC_(self%id_nrate,jM4M3n)
          _SET_HORIZONTAL_DIAGNOSTIC_(self%id_nitrification_o2,self%xno3*jM4M3n)
@@ -353,8 +371,9 @@ contains
             _SET_HORIZONTAL_DIAGNOSTIC_(self%id_ledger_denit_G2o2, K6_sms + self%xno3*jM3M4n + self%xn2*jM3G4n)
          end if
 
+      end block cell
       _HORIZONTAL_LOOP_END_
 
-   end subroutine do_bottom
+   end subroutine evaluate_bottom
 
 end module

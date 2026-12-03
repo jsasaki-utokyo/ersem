@@ -46,9 +46,9 @@ module ersem_benthic_fauna
       type (type_horizontal_dependency_id) :: id_o2_bed
       integer :: isw_bed_o2lim
       real(rk) :: o2_bed_half
-      ! jsasaki 2026-12-03: share the finite G2 budget across aerobic reactions.
-      type(type_horizontal_dependency_id) :: id_o2_budget, id_bed_fauna_share
-      type(type_horizontal_diagnostic_variable_id) :: id_bed_o2_use, id_bed_share
+      ! jsasaki 2026-12-03: astra review t49 #1: separate kinetic demand from oxygen use.
+      type(type_horizontal_dependency_id) :: id_o2_scale
+      type(type_horizontal_diagnostic_variable_id) :: id_bed_o2_use, id_kinetic_o2
       type (type_horizontal_dependency_id) :: id_D1m_o2
       type (type_horizontal_dependency_id) :: id_Dm
       ! jsasaki 2026-10-07: family B wave 2 (amendment 3): interface and oxic-layer coupling of the O2 supply constraint (isw_osupply = 1 only)
@@ -79,6 +79,7 @@ module ersem_benthic_fauna
    contains
       procedure :: initialize
       procedure :: do_bottom
+      procedure :: do_horizontal
    end type
 
 contains
@@ -156,17 +157,15 @@ contains
       end if
       !<--- jsasaki 2026-10-07
 
-      ! jsasaki 2026-12-03: normalize the existing fauna shares over all fauna using G2.
-      call self%register_dependency(self%id_o2_budget,bed_o2_budget,required=.false.)
-      call self%register_diagnostic_variable(self%id_bed_share,'bed_o2_share','-', &
-         'share of the initial G2 budget for this fauna group',missing_value=self%osup_share, &
-         output=output_none,domain=domain_bottom,source=source_none)
-      call self%add_to_aggregate_variable(bed_fauna_o2_share,self%id_bed_share)
-      call self%register_dependency(self%id_bed_fauna_share,bed_fauna_o2_share,domain=domain_bottom)
+      ! jsasaki 2026-12-03: astra review t49 #1: the demand pass does not use its own allocation.
+      call self%register_dependency(self%id_o2_scale,bed_o2_scale,required=.false.)
+      call set_dependency_flag(self%id_o2_scale%link%original,source_do_horizontal,dependency_flag_stale)
+      call self%register_diagnostic_variable(self%id_kinetic_o2,'kinetic_o2_demand','mmol O_2/m^2/d', &
+         'aerobic respiration demand before G2 allocation',domain=domain_bottom,source=source_do_horizontal)
+      call self%add_to_aggregate_variable(bed_kinetic_o2_demand,self%id_kinetic_o2)
       call self%register_diagnostic_variable(self%id_bed_o2_use,'bed_o2_use','mmol O_2/m^2/d', &
          'realized aerobic respiration oxygen demand', &
          output=output_none,domain=domain_bottom,source=source_do_bottom)
-      call self%add_to_aggregate_variable(bed_fauna_o2_demand,self%id_bed_o2_use)
       call self%add_to_aggregate_variable(bed_respiration_o2_demand,self%id_bed_o2_use)
 
       ! Add carbon pool as our only state variable.
@@ -385,6 +384,19 @@ contains
 
       class (type_ersem_benthic_fauna),intent(in) :: self
       _DECLARE_ARGUMENTS_DO_BOTTOM_
+      call evaluate_bottom(self,_ARGUMENTS_DO_BOTTOM_,.false.)
+   end subroutine do_bottom
+
+   subroutine do_horizontal(self,_ARGUMENTS_HORIZONTAL_)
+      class(type_ersem_benthic_fauna), intent(in) :: self
+      _DECLARE_ARGUMENTS_HORIZONTAL_
+      call evaluate_bottom(self,_ARGUMENTS_HORIZONTAL_,.true.)
+   end subroutine do_horizontal
+
+   subroutine evaluate_bottom(self,_ARGUMENTS_DO_BOTTOM_,kinetics_only)
+      class(type_ersem_benthic_fauna), intent(in) :: self
+      _DECLARE_ARGUMENTS_DO_BOTTOM_
+      logical, intent(in) :: kinetics_only
 
       real(rk) :: c,cP,O2o,foodP,Dm
       real(rk) :: eT,eO,eC,ETW,crowding_c,x
@@ -400,9 +412,11 @@ contains
       real(rk) :: fBTYc,nfBTYc,fYG3c,p_an
       real(rk) :: excess_c,excess_n,excess_p
       real(rk) :: faec_c,faec_n,faec_p   ! jsasaki 2026-10-07: family B wave 2 (O1)
+      real(rk) :: oxygen_scale, supply_
       real(rk) :: f_O2_resp  ! Monod O2 limitation factor for respiration (jsasaki 2026-02-15)
 
       _HORIZONTAL_LOOP_BEGIN_
+      cell: block
 
       _GET_HORIZONTAL_WITH_BACKGROUND_(self%id_c,c)
       _GET_HORIZONTAL_(self%id_c,cP)
@@ -488,13 +502,6 @@ contains
          sflux = 0._rk
       end if
 
-      do ifood=1,self%nfood
-         _SET_HORIZONTAL_DIAGNOSTIC_(self%food(ifood)%id_fc,sflux(ifood)*foodcP(ifood))
-         _SET_HORIZONTAL_DIAGNOSTIC_(self%food(ifood)%id_fn,sflux(ifood)*foodnP(ifood))
-         _SET_HORIZONTAL_DIAGNOSTIC_(self%food(ifood)%id_fp,sflux(ifood)*foodpP(ifood))
-         _SET_HORIZONTAL_DIAGNOSTIC_(self%food(ifood)%id_fs,sflux(ifood)*foodsP(ifood))
-      end do
-
       ! Ingestion (matter/m2/d) per food source.
       grossfluxc = sflux * foodcP
       grossfluxn = sflux * foodnP
@@ -506,53 +513,8 @@ contains
       netfluxn = grossfluxn * (1._rk - self%pudil*self%food%pue)
       netfluxp = grossfluxp * (1._rk - self%pudil*self%food%pue)
 
-      ! Based on specific ingestion of each food source, decrease all state variables of that food source.
-      do ifood=1,self%nfood
-         do istate=1,size(self%food(ifood)%id_source%state)
-            _GET_(self%food(ifood)%id_source%state(istate),foodP)
-            _SET_BOTTOM_EXCHANGE_(self%food(ifood)%id_loss_source%state(istate),-sflux(ifood)*foodP)
-         end do
-         do istate=1,size(self%food(ifood)%id_source%bottom_state)
-            _GET_HORIZONTAL_(self%food(ifood)%id_source%bottom_state(istate),foodP)
-            _SET_BOTTOM_ODE_(self%food(ifood)%id_loss_source%bottom_state(istate),-sflux(ifood)*foodP)
-         end do
-      end do
-
-      ! Total gross uptake (ingestion) and net uptake (assimilation), summed over all food sources (mg C/m2/d).
       fBTYc = sum(grossfluxc)
       nfBTYc = sum(netfluxc)
-
-      ! Store net carbon, nitrogen and phosphorus fluxes associated with food uptake for later use,
-      ! and send difference between ingestion and assimilation to faeces.
-      SYc = nfBTYc
-      SYn = sum(netfluxn)
-      SYp = sum(netfluxp)
-      !---> jsasaki 2026-10-07: family B wave 2 (O1): with isw_waste = 1 the faeces of the detritus foods go to the classes they came from
-      if (self%isw_waste == 1) then
-         faec_c = fBTYc - nfBTYc; faec_n = sum(grossfluxn) - sum(netfluxn); faec_p = sum(grossfluxp) - sum(netfluxp)
-         do ifood=1,self%nfood
-            if (.not.self%food(ifood)%keep) cycle
-            _SET_BOTTOM_ODE_(self%food(ifood)%id_kc,grossfluxc(ifood)-netfluxc(ifood))
-            _SET_BOTTOM_ODE_(self%food(ifood)%id_kn,grossfluxn(ifood)-netfluxn(ifood))
-            _SET_BOTTOM_ODE_(self%food(ifood)%id_kp,grossfluxp(ifood)-netfluxp(ifood))
-            faec_c = faec_c - (grossfluxc(ifood)-netfluxc(ifood))
-            faec_n = faec_n - (grossfluxn(ifood)-netfluxn(ifood))
-            faec_p = faec_p - (grossfluxp(ifood)-netfluxp(ifood))
-         end do
-         _SET_BOTTOM_ODE_(self%id_Q6c,faec_c)
-         _SET_BOTTOM_ODE_(self%id_Q6n,faec_n)
-         _SET_BOTTOM_ODE_(self%id_Q6p,faec_p)
-      else
-      !<--- jsasaki 2026-10-07
-      _SET_BOTTOM_ODE_(self%id_Q6c,fBTYc - nfBTYc)
-      _SET_BOTTOM_ODE_(self%id_Q6n,sum(grossfluxn) - sum(netfluxn))
-      _SET_BOTTOM_ODE_(self%id_Q6p,sum(grossfluxp) - sum(netfluxp))
-      end if   ! jsasaki 2026-10-07: family B wave 2 (O1)
-      _SET_BOTTOM_ODE_(self%id_Q6s,sum(grossfluxs))
-
-      ! Compute contribution to bioturbation and bioirrigation from total carbon ingestion.
-      _SET_HORIZONTAL_DIAGNOSTIC_(self%id_biotur, self%ptur * fBTYc)
-      _SET_HORIZONTAL_DIAGNOSTIC_(self%id_bioirr, self%pirr * fBTYc)
 
       ! Monod-type oxygen limitation for respiration (jsasaki 2026-02-15)
       ! Benthic macrofauna are obligate aerobes: aerobic respiration requires O2.
@@ -594,7 +556,7 @@ contains
       !---> jsasaki 2026-10-07: family B wave 2 (amendment 3): the realised extent under the O2 supply constraint (mg C m-2 d-1)
       if (self%isw_osupply == 1) then
          block
-            real(rk) :: G2o_, cmix_, supply_, tot_
+            real(rk) :: G2o_, cmix_, tot_
             _GET_HORIZONTAL_(self%id_G2o,G2o_)
             _GET_HORIZONTAL_(self%id_cmix,cmix_)
             _GET_HORIZONTAL_(self%id_osup_tot,tot_)
@@ -606,21 +568,70 @@ contains
             end if                      ! (cmix <= 0 or NaN without bottom-water O2: the finite inventory term alone)
             supply_ = self%osup_share/max(1.0_rk,tot_) * supply_
             fYG3c = realised_resp(fYG3c, supply_)
-            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_osupply,supply_)
          end block
       end if
       !<--- jsasaki 2026-10-07
 
-      ! jsasaki 2026-12-03: limit the respiration extent before allocating assimilated matter.
-      if (_AVAILABLE_HORIZONTAL_(self%id_o2_budget)) then
-         block
-            real(rk) :: o2_budget, share_total
-            _GET_HORIZONTAL_(self%id_o2_budget,o2_budget)
-            if (o2_budget >= 0.0_rk) then
-               _GET_HORIZONTAL_(self%id_bed_fauna_share,share_total)
-               fYG3c = min(fYG3c, CMass * o2_budget * self%osup_share / max(1.0_rk,share_total))
-            end if
-         end block
+      if (kinetics_only) then
+         _SET_HORIZONTAL_DIAGNOSTIC_(self%id_kinetic_o2,fYG3c/CMass)
+         exit cell
+      end if
+      if (self%isw_osupply == 1) _SET_HORIZONTAL_DIAGNOSTIC_(self%id_osupply,supply_)
+
+      do ifood=1,self%nfood
+         _SET_HORIZONTAL_DIAGNOSTIC_(self%food(ifood)%id_fc,sflux(ifood)*foodcP(ifood))
+         _SET_HORIZONTAL_DIAGNOSTIC_(self%food(ifood)%id_fn,sflux(ifood)*foodnP(ifood))
+         _SET_HORIZONTAL_DIAGNOSTIC_(self%food(ifood)%id_fp,sflux(ifood)*foodpP(ifood))
+         _SET_HORIZONTAL_DIAGNOSTIC_(self%food(ifood)%id_fs,sflux(ifood)*foodsP(ifood))
+      end do
+
+      ! Based on specific ingestion of each food source, decrease all state variables of that food source.
+      do ifood=1,self%nfood
+         do istate=1,size(self%food(ifood)%id_source%state)
+            _GET_(self%food(ifood)%id_source%state(istate),foodP)
+            _SET_BOTTOM_EXCHANGE_(self%food(ifood)%id_loss_source%state(istate),-sflux(ifood)*foodP)
+         end do
+         do istate=1,size(self%food(ifood)%id_source%bottom_state)
+            _GET_HORIZONTAL_(self%food(ifood)%id_source%bottom_state(istate),foodP)
+            _SET_BOTTOM_ODE_(self%food(ifood)%id_loss_source%bottom_state(istate),-sflux(ifood)*foodP)
+         end do
+      end do
+
+      ! Store net carbon, nitrogen and phosphorus fluxes associated with food uptake for later use,
+      ! and send difference between ingestion and assimilation to faeces.
+      SYc = nfBTYc
+      SYn = sum(netfluxn)
+      SYp = sum(netfluxp)
+      !---> jsasaki 2026-10-07: family B wave 2 (O1): with isw_waste = 1 the faeces of the detritus foods go to the classes they came from
+      if (self%isw_waste == 1) then
+         faec_c = fBTYc - nfBTYc; faec_n = sum(grossfluxn) - sum(netfluxn); faec_p = sum(grossfluxp) - sum(netfluxp)
+         do ifood=1,self%nfood
+            if (.not.self%food(ifood)%keep) cycle
+            _SET_BOTTOM_ODE_(self%food(ifood)%id_kc,grossfluxc(ifood)-netfluxc(ifood))
+            _SET_BOTTOM_ODE_(self%food(ifood)%id_kn,grossfluxn(ifood)-netfluxn(ifood))
+            _SET_BOTTOM_ODE_(self%food(ifood)%id_kp,grossfluxp(ifood)-netfluxp(ifood))
+            faec_c = faec_c - (grossfluxc(ifood)-netfluxc(ifood))
+            faec_n = faec_n - (grossfluxn(ifood)-netfluxn(ifood))
+            faec_p = faec_p - (grossfluxp(ifood)-netfluxp(ifood))
+         end do
+         _SET_BOTTOM_ODE_(self%id_Q6c,faec_c)
+         _SET_BOTTOM_ODE_(self%id_Q6n,faec_n)
+         _SET_BOTTOM_ODE_(self%id_Q6p,faec_p)
+      else
+      !<--- jsasaki 2026-10-07
+      _SET_BOTTOM_ODE_(self%id_Q6c,fBTYc - nfBTYc)
+      _SET_BOTTOM_ODE_(self%id_Q6n,sum(grossfluxn) - sum(netfluxn))
+      _SET_BOTTOM_ODE_(self%id_Q6p,sum(grossfluxp) - sum(netfluxp))
+      end if   ! jsasaki 2026-10-07: family B wave 2 (O1)
+      _SET_BOTTOM_ODE_(self%id_Q6s,sum(grossfluxs))
+
+      ! Compute contribution to bioturbation and bioirrigation from total carbon ingestion.
+      _SET_HORIZONTAL_DIAGNOSTIC_(self%id_biotur, self%ptur * fBTYc)
+      _SET_HORIZONTAL_DIAGNOSTIC_(self%id_bioirr, self%pirr * fBTYc)
+
+      if (_AVAILABLE_HORIZONTAL_(self%id_o2_scale)) then
+         _GET_HORIZONTAL_(self%id_o2_scale,oxygen_scale)
+         fYG3c = fYG3c * oxygen_scale
       end if
       _SET_HORIZONTAL_DIAGNOSTIC_(self%id_bed_o2_use,fYG3c/CMass)
 
@@ -705,8 +716,9 @@ contains
          end if
       end if
 
+      end block cell
       _HORIZONTAL_LOOP_END_
 
-   end subroutine do_bottom
+   end subroutine evaluate_bottom
 
 end module

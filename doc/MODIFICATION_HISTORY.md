@@ -6,6 +6,17 @@ it is switched, and what a configuration must set to use it. The newest entry is
 
 ---
 
+## 2026-12-03 — share bed oxygen in proportion to kinetic demand (box-ersem T49b)
+
+<!-- jsasaki 2026-12-03: astra review t49 #1/#2. -->
+
+The shared G2 budget now scales fauna, H1 aerobic respiration, nitrification and sulfur/iron
+reoxidation by the same factor when their starting-state demand exceeds the budget. H1's
+anaerobic extents retain their kinetic values. Part 4 of `doc/benthic_oxygen_redox.md` describes
+the numerical competition rule and the joint branch and oxygen test for overwintering.
+
+---
+
 ## 2026-12-03 — close the bed oxygen budget and charge overwintering respiration (box-ersem T49)
 
 <!-- jsasaki 2026-12-03: apply oxygen allocations to reaction extents. -->

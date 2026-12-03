@@ -81,6 +81,14 @@ module ersem_benthic_column_dissolved_matter
       procedure :: do_bottom => dissolved_matter_per_layer_do_bottom
    end type
 
+   ! jsasaki 2026-12-03: astra review t49 #1: the allocator runs after all kinetic demand diagnostics.
+   type,extends(type_base_model) :: type_bed_oxygen_allocation
+      type(type_horizontal_dependency_id) :: id_budget, id_demand
+      type(type_horizontal_diagnostic_variable_id) :: id_scale
+   contains
+      procedure :: do_bottom => bed_oxygen_allocation_do_bottom
+   end type
+
 contains
 
    subroutine benthic_dissolved_matter_initialize(self,configunit)
@@ -94,6 +102,7 @@ contains
       type (type_horizontal_standard_variable) :: standard_variable
 
       class (type_dissolved_matter_per_layer), pointer :: profile
+      type(type_bed_oxygen_allocation), pointer :: allocation
 
       ! Set time unit to d-1. This implies that all rates (sink/source terms) are given in d-1.
       self%dt = 86400._rk
@@ -213,6 +222,14 @@ contains
             call profile%register_diagnostic_variable(profile%id_o2_budget,'o2_budget','mmol O_2/m^2/d', &
                'starting bed oxygen budget per trial day (-1 at instantaneous rates)', &
                standard_variable=bed_o2_budget,domain=domain_bottom,source=source_do_bottom)
+
+            allocate(allocation)
+            call self%add_child(allocation,'o2_allocation',configunit=-1)
+            call allocation%register_dependency(allocation%id_budget,bed_o2_budget)
+            call allocation%register_dependency(allocation%id_demand,bed_kinetic_o2_demand,domain=domain_bottom)
+            call allocation%register_diagnostic_variable(allocation%id_scale,'scale','-', &
+               'common factor for aerobic bed reaction extents',standard_variable=bed_o2_scale, &
+               domain=domain_bottom,source=source_do_bottom)
          end if
       end if
 
@@ -871,6 +888,21 @@ contains
          C_int = (a_D2/3 + b_D/2 + c)*D
       end if
    end subroutine compute_final_equilibrium_profile
+
+   subroutine bed_oxygen_allocation_do_bottom(self,_ARGUMENTS_DO_BOTTOM_)
+      class(type_bed_oxygen_allocation), intent(in) :: self
+      _DECLARE_ARGUMENTS_DO_BOTTOM_
+
+      real(rk) :: budget, demand, scale
+
+      _HORIZONTAL_LOOP_BEGIN_
+         _GET_HORIZONTAL_(self%id_budget,budget)
+         _GET_HORIZONTAL_(self%id_demand,demand)
+         scale = 1.0_rk
+         if (budget >= 0.0_rk .and. demand > budget) scale = budget / demand
+         _SET_HORIZONTAL_DIAGNOSTIC_(self%id_scale,scale)
+      _HORIZONTAL_LOOP_END_
+   end subroutine bed_oxygen_allocation_do_bottom
 
    subroutine dissolved_matter_per_layer_do_bottom(self,_ARGUMENTS_DO_BOTTOM_)
       class (type_dissolved_matter_per_layer),intent(in) :: self
