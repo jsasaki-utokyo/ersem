@@ -481,6 +481,18 @@ contains
       call self%add_child(single_layer,'surface',configunit=configunit)
    end subroutine initialize
 
+   ! jsasaki 2026-12-03: use the surface limit for a zero-thickness profile.
+   pure real(rk) function bioturbation_depth_rate(diffusivity, mixing_depth, depth, max_rate) result(rate)
+      real(rk), intent(in) :: diffusivity, mixing_depth, depth, max_rate
+
+      if (depth > 0.0_rk) then
+         rate = min(diffusivity / depth, max_rate) * (1.0_rk - exp(-mixing_depth / depth))
+      else
+         rate = 0.0_rk
+         if (diffusivity > 0.0_rk .and. mixing_depth > 0.0_rk) rate = max_rate
+      end if
+   end function bioturbation_depth_rate
+
    subroutine do_bottom(self,_ARGUMENTS_DO_BOTTOM_)
       class (type_ersem_benthic_column_particulate_matter), intent(in) :: self
       _DECLARE_ARGUMENTS_DO_BOTTOM_
@@ -507,7 +519,7 @@ contains
          ! flux at the bottom of the sediment column. See its derivation at the top of the file, section "Impact of burial".
          if (_VARIABLE_REGISTERED_(self%id_c)) then
             _GET_HORIZONTAL_(self%id_penetration_c,z_mean)
-            z_mean_sms = min(D/z_mean,max_pen_depth_change)*(1.0_rk - exp(-z_tur/z_mean))
+            z_mean_sms = bioturbation_depth_rate(D,z_tur,z_mean,max_pen_depth_change)
             _SET_BOTTOM_ODE_(self%id_penetration_c,z_mean_sms)
             if (self%burial.and.z_mean>0.0_rk) then
                _GET_HORIZONTAL_(self%id_c,C_int)
@@ -526,7 +538,7 @@ contains
          end if
          if (_VARIABLE_REGISTERED_(self%id_p)) then
             _GET_HORIZONTAL_(self%id_penetration_p,z_mean)
-            z_mean_sms = min(D/z_mean,max_pen_depth_change)*(1.0_rk - exp(-z_tur/z_mean))
+            z_mean_sms = bioturbation_depth_rate(D,z_tur,z_mean,max_pen_depth_change)
             _SET_BOTTOM_ODE_(self%id_penetration_p,z_mean_sms)
             if (self%burial.and.z_mean>0.0_rk) then
                _GET_HORIZONTAL_(self%id_p,C_int)
@@ -545,7 +557,7 @@ contains
          end if
          if (_VARIABLE_REGISTERED_(self%id_n)) then
             _GET_HORIZONTAL_(self%id_penetration_n,z_mean)
-            z_mean_sms = min(D/z_mean,max_pen_depth_change)*(1.0_rk - exp(-z_tur/z_mean))
+            z_mean_sms = bioturbation_depth_rate(D,z_tur,z_mean,max_pen_depth_change)
             _SET_BOTTOM_ODE_(self%id_penetration_n,z_mean_sms)
             if (self%burial.and.z_mean>0.0_rk) then
                _GET_HORIZONTAL_(self%id_n,C_int)
@@ -564,7 +576,7 @@ contains
          end if
          if (_VARIABLE_REGISTERED_(self%id_s)) then
             _GET_HORIZONTAL_(self%id_penetration_s,z_mean)
-            z_mean_sms = min(D/z_mean,max_pen_depth_change)*(1.0_rk - exp(-z_tur/z_mean))
+            z_mean_sms = bioturbation_depth_rate(D,z_tur,z_mean,max_pen_depth_change)
             _SET_BOTTOM_ODE_(self%id_penetration_s,z_mean_sms)
             if (self%burial.and.z_mean>0.0_rk) then
                _GET_HORIZONTAL_(self%id_s,C_int)
@@ -786,6 +798,9 @@ contains
       real(rk) :: d_min,d_max
       real(rk) :: c_int,d_pen,d_pen_c,sms,d_sms
       real(rk) :: c_int_local,sms_remin, d_tot
+      ! jsasaki 2026-12-03: bound each layer's negative depth tendency near the surface.
+      real(rk), parameter :: max_relative_thinning = 24.0_rk ! 1/d, one-hour minimum e-folding time
+      real(rk) :: depth_rate, depth_ratio, column_fraction
       real(rk),parameter :: max_relax = 4.0_rk   ! max relaxation rate for penetration depth (1/d)
       real(rk) :: relax,eT,ETW
 
@@ -831,8 +846,15 @@ contains
             sms = sms - sms_remin
          end if
 
-         if (self%source_depth_distribution==1) then
-            ! Assume sinks-sources are homogenously distributed over desired depth interval.
+         ! jsasaki 2026-12-03: a net withdrawal takes the shape of the material available
+         ! in the layer. A uniform midpoint for removal thins shallow profiles even at zero depth.
+         _GET_HORIZONTAL_(self%id_d_tot,d_tot)
+         if (.not.legacy_ersem_compatibility .and. sms < 0.0_rk) then
+            d_max = min(d_max,d_tot)
+            d_min = min(d_min,d_max)
+         end if
+         if (self%source_depth_distribution==1 .and. (legacy_ersem_compatibility .or. sms >= 0.0_rk)) then
+            ! Assume the net input is homogenously distributed over the desired depth interval.
             ! That is, d/dt C(z) within the layer does not depend on depth.
             ! Thus, average depth of mass insertion/removal is the average of surface and bottom depths.
             d_sms = (d_min+d_max)/2
@@ -876,19 +898,21 @@ contains
                   d_sms = d_min + d_pen_c
                end if
             else
-               if ( (d_max-d_min)/d_pen > ZeroX ) then
-                  d_sms = d_min + d_pen - (d_max-d_min)/(exp((d_max-d_min)/d_pen)-1)
-               else
-                  ! Safety valve for pathological cases where d_max == d_min
-                  ! (dmax >= d_min is ensured above)
-                  d_sms = d_min
+               ! jsasaki 2026-12-03: the exponential mean tends to d_min at zero depth.
+               d_sms = d_min
+               if (d_pen > 0.0_rk) then
+                  depth_ratio = (d_max-d_min)/d_pen
+                  if (depth_ratio > 50.0_rk) then
+                     d_sms = d_min + d_pen
+                  else if (depth_ratio > ZeroX) then
+                     d_sms = d_min + d_pen - (d_max-d_min)/(exp(depth_ratio)-1.0_rk)
+                  end if
                end if
             end if
          end if
 
          ! Compute change in penetration depth. See its derivation in the comments at the top of the file,
          ! section "Impact of sources and sinks at different depths".
-         _GET_HORIZONTAL_(self%id_d_tot,d_tot)
          if (legacy_ersem_compatibility) then
             ! Legacy ERSEM clips d_sms to avoid positive feedback that leads to $d_pen->\infty$
             ! This feedback very like stems from the assumption that d_pen<<d_tot.
@@ -904,15 +928,18 @@ contains
 
             ! In the expression below, we protect against extreme changes in penetration
             ! depth at small c_int. Note per the analytical derivation, relax = sms/c_int.
-            if (sms==0.0_rk) then
-               ! Separately handle sms==0, in order to prevent 0/0 when sms and c_int are both 0.
-               relax = 0.0_rk
+            if (abs(sms) >= max_relax * c_int) then
+               relax = sign(max_relax,sms)
+               if (sms == 0.0_rk) relax = 0.0_rk
             else
-               ! The expression below handles c_int==0 gracefully provided the user does not
-               ! activate runtime floating point exceptions that trap division by 0.
-               relax = sign(min(abs(sms)/c_int,max_relax),sms)
+               relax = sms / c_int
             end if
-            _SET_BOTTOM_ODE_(self%id_pen_depth, (d_sms-d_pen)*relax*(1-exp(-d_tot/d_pen)))
+            column_fraction = 1.0_rk
+            if (d_pen > 0.0_rk) column_fraction = 1.0_rk - exp(-d_tot/d_pen)
+            depth_rate = (d_sms-d_pen)*relax*column_fraction
+            ! jsasaki 2026-12-03: constrain the shape update as the remaining depth tends to zero.
+            ! Keep the constituent mass flux and its receiver unchanged.
+            _SET_BOTTOM_ODE_(self%id_pen_depth, max(depth_rate, -max_relative_thinning*max(0.0_rk,d_pen)))
          end if
 
          ! Apply sinks-sources to depth-integrated mass

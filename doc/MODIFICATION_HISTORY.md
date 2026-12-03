@@ -6,6 +6,21 @@ it is switched, and what a configuration must set to use it. The newest entry is
 
 ---
 
+## 2026-12-03 — limit aerobic reoxidation by the supplying O2 inventories (box-ersem T48)
+
+<!-- jsasaki 2026-12-03: constrain realized sulfur and iron oxidation and stabilize shallow particulate profiles. -->
+
+The native bed sulfur cycle limits layer-1 sulfide, S0, Fe(II), FeS and pyrite oxidation by G2 and makes
+their realized oxygen debit available to the G2 equilibrium profile. With the box Euler trial length,
+bottom-water sulfide barrier oxidation and G2 uptake share the remaining oxygen after pelagic sulfur
+oxidation. Unreacted compounds stay in their original pools and exchange transfers are conservative.
+The sulfur switch `isw_o2_inventory_limit` defaults to 1. The nonlegacy particulate depth update
+also locates net withdrawals within the existing profile and limits thinning near zero while
+retaining the constituent mass tendencies.
+See part 3 of `doc/benthic_oxygen_redox.md`.
+
+---
+
 ## 2026-12-03 — order native bed interfaces and keep the legacy REDOX configuration runnable (box-ersem T46b)
 
 <!-- jsasaki 2026-12-03: astra review t46 #1/#2. -->

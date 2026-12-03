@@ -222,6 +222,11 @@ module ersem_benthic_sulfur_cycle
       real(rk) :: q10_hs, q10_s0ox, Tref_s
       integer  :: isw_barrier_dest  ! 0: barrier S0 to the water (legacy), 1: to bed layer 1
       integer  :: isw_S0_solid      ! 0: layer-1 S0 in the dissolved column (legacy), 1: own solid pool
+      ! jsasaki 2026-12-03: T48 step budgets for aerobic sulfur and iron oxidation.
+      integer :: isw_o2_inventory_limit
+      type(type_global_dependency_id) :: id_hstep
+      type(type_dependency_id) :: id_pel_o2_demand, id_pel_h2s_demand
+      type(type_horizontal_diagnostic_variable_id) :: id_bed_o2_demand, id_water_o2_remaining
       real(rk) :: K_FeS_pel      ! FeS precipitation rate in pelagic (1/d)
       real(rk) :: p_sr_1         ! fraction of sulfate reduction delivered at the interface / layer 1 (jsasaki 2026-08-15, docs/14)
       ! jsasaki 2026-10-18: carbonate Step 4c B (review round 4: astra #1, Fable #5): per-reaction layer allocation (0: legacy)
@@ -776,6 +781,22 @@ contains
       call self%register_state_dependency(self%id_S0_2, 'S0_2', 'mmol S/m^2', &
            'elemental sulfur in layer 2')
 
+      ! jsasaki 2026-12-03: share the O2 budget and expose the direct bed debit to the exchange profile.
+      call self%get_parameter(self%isw_o2_inventory_limit, 'isw_o2_inventory_limit', '-', &
+           'inventory limits for sulfur and iron oxidation (0: original rates, 1: limit by available stocks)', &
+           default=1, minimum=0, maximum=1)
+      if (self%isw_o2_inventory_limit == 1) then
+         call self%register_global_dependency(self%id_hstep, box_step_length, required=.false.)
+         call self%register_dependency(self%id_pel_o2_demand, pel_sulfur_o2_demand, required=.false.)
+         call self%register_dependency(self%id_pel_h2s_demand, pel_sulfur_h2s_demand, required=.false.)
+         call self%register_diagnostic_variable(self%id_bed_o2_demand, 'reoxidation_O2_demand', 'mmol O_2/m^2/d', &
+              'applied oxygen demand of bed sulfur and iron reoxidation', standard_variable=bed_reoxidation_o2_demand, &
+              domain=domain_bottom, source=source_do_bottom)
+         call self%register_diagnostic_variable(self%id_water_o2_remaining, 'bottom_O2_supply_remaining', 'mmol O_2/m^2/d', &
+              'bottom-water oxygen budget for G2 after sulfur oxidation', standard_variable=remaining_bottom_o2_supply, &
+              domain=domain_bottom, output=output_none, source=source_do_bottom)
+      end if
+
       ! Oxygen in Layer 1 for oxidation reactions
       call self%register_state_dependency(self%id_G2o, 'G2o', 'mmol O_2/m^2', &
            'oxygen in layer 1')
@@ -918,6 +939,9 @@ contains
       real(rk) :: r_no3_S0, r_ta_S0
       real(rk) :: r_no3, r_ta
       real(rk) :: f_barrier, R_barrier_ox
+      ! jsasaki 2026-12-03: budget at most 90% of the starting stock, leaving room for other host tendencies.
+      real(rk), parameter :: stock_fraction = 0.9_rk
+      real(rk) :: hd, pel_o2_demand, pel_h2s_demand, water_o2_remaining, bed_o2_demand, bed_o2_factor
       real(rk) :: par, f_par
       real(rk) :: ETW_s, fT_hs, fT_s0   ! jsasaki 2026-10-07: unification family D
       real(rk) :: share_1, poro, NO3_1, f_ex
@@ -934,6 +958,15 @@ contains
       integer  :: ilay_fe
       !<--- jsasaki 2026-10-07
       real(rk) :: x_alloc   ! jsasaki 2026-10-18: Step 4c B: deep-share transfer (layer 3 -> layer 2)
+
+      ! jsasaki 2026-12-03: the optional host trial length is zero for instantaneous diagnostics.
+      hd = 0.0_rk
+      if (self%isw_o2_inventory_limit == 1) then
+         if (self%id_hstep%global_index /= -1) then
+            _GET_GLOBAL_(self%id_hstep, hd)
+            hd = hd / 86400.0_rk
+         end if
+      end if
 
       _HORIZONTAL_LOOP_BEGIN_
 
@@ -1093,6 +1126,10 @@ contains
             f_O2 = max(f_O2, f_par)
          end if
 
+         ! jsasaki 2026-12-03: Hill and PAR can favour oxidation, but G2 supplies its oxygen.
+         if (self%isw_o2_inventory_limit == 1) &
+            f_O2 = min(f_O2, O2_conc_1 / (O2_conc_1 + self%K_O2_half))
+
          ! H2S + 0.5 O2 -> S0
          ! jsasaki 2026-10-07: unification family D: fT_hs = 1 unless isw_temp_s = 1
          R_H2S_ox_1 = self%K_H2S_ox * H2S_1 * f_O2 * fT_hs
@@ -1206,6 +1243,26 @@ contains
          ! Removes H2S through reaction with particulate Fe or settling FeS
          R_FeS_pel = self%K_FeS_pel * H2S_pel * h_bottom
 
+         ! jsasaki 2026-12-03: water-column sulfur spends first, then the barrier and G2 use the balance.
+         if (self%isw_o2_inventory_limit == 1) then
+            water_o2_remaining = huge(1.0_rk)
+            if (hd > 0.0_rk) then
+               pel_o2_demand = 0.0_rk
+               pel_h2s_demand = 0.0_rk
+               if (_AVAILABLE_(self%id_pel_o2_demand)) then
+                  _GET_(self%id_pel_o2_demand, pel_o2_demand)
+               end if
+               if (_AVAILABLE_(self%id_pel_h2s_demand)) then
+                  _GET_(self%id_pel_h2s_demand, pel_h2s_demand)
+               end if
+               water_o2_remaining = h_bottom * max(0.0_rk, stock_fraction * O2_pel / hd - pel_o2_demand)
+               R_barrier_ox = min(R_barrier_ox, 2.0_rk * water_o2_remaining, &
+                    max(0.0_rk, h_bottom * (stock_fraction * H2S_pel / hd - max(0.0_rk,pel_h2s_demand)) - R_FeS_pel))
+               water_o2_remaining = water_o2_remaining - 0.5_rk * R_barrier_ox
+            end if
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_water_o2_remaining, water_o2_remaining)
+         end if
+
          !---> jsasaki 2026-10-07: unification family D wave 2 part 2 (isw_fe = 1): the MUSE iron cycle (benthos_iron_laws)
          ! on the three ERSEM layers. Layer thicknesses D1m, D2m-D1m, Dtot-D2m; pore-water concentrations are the layer
          ! inventories over poro x thickness (G2o: oxygen exists in layer 1 only, ERSEM's last_layer 1; nitrate in layers
@@ -1297,6 +1354,28 @@ contains
          ! ============================================================
          ! Set ODEs
          ! ============================================================
+         ! jsasaki 2026-12-03: share one layer-1 O2 budget across distinct oxidation reactions.
+         ! Apply the same factor to the extents before booking any substrates, products or diagnostics.
+         if (self%isw_fe == 1) call iron_stoich(sm)
+         if (self%isw_o2_inventory_limit == 1) then
+            bed_o2_demand = 0.5_rk * R_ox_to_S0 + 2.0_rk * R_ox_direct + 1.5_rk * R_S0_ox_1
+            if (self%isw_fe == 1) bed_o2_demand = bed_o2_demand - sum(sm(sO2,1:7) * rl(1:7,1))
+            if (hd > 0.0_rk .and. bed_o2_demand > 0.0_rk) then
+               bed_o2_factor = min(1.0_rk, stock_fraction * G2o / hd / bed_o2_demand)
+               f_O2 = f_O2 * bed_o2_factor
+               R_H2S_ox_1 = R_H2S_ox_1 * bed_o2_factor
+               R_ox_direct = R_ox_direct * bed_o2_factor
+               R_ox_to_S0 = R_ox_to_S0 * bed_o2_factor
+               R_S0_ox_1 = R_S0_ox_1 * bed_o2_factor
+               if (self%isw_fe == 1) then
+                  rl(jFEOX,1) = rl(jFEOX,1) * bed_o2_factor
+                  rl(jFESOX,1) = rl(jFESOX,1) * bed_o2_factor
+                  rl(jPYOX,1) = rl(jPYOX,1) * bed_o2_factor
+               end if
+               bed_o2_demand = bed_o2_demand * bed_o2_factor
+            end if
+            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_bed_o2_demand, bed_o2_demand)
+         end if
          ! jsasaki 2026-12-03: negative sulfate uptake; oxidation returns sulfate to the same reservoir.
          ! jsasaki 2026-12-03: astra review t46 #2: legacy mode reports zero sulfate exchange.
          sulfate_exchange = 0.0_rk
@@ -1500,7 +1579,6 @@ contains
          ! its carbon out of sulfate reduction: H2S -K_H2S_prod per C and the sulfate-reduction alkalinity -2 per S are removed
          ! from the legacy terms, +8 TA per C and Fe3 -> Fe2 added.
          if (self%isw_fe == 1) then
-            call iron_stoich(sm)
             dH2S = 0.0_rk; dS0 = 0.0_rk; dTA = 0.0_rk; dFe2 = 0.0_rk; dFe3 = 0.0_rk; dFeS = 0.0_rk; dFeS2 = 0.0_rk; dO2 = 0.0_rk
             do ilay_fe = 1, 3
                dO2 = dO2 + sum(sm(sO2, 1:7) * rl(1:7, ilay_fe))

@@ -49,6 +49,18 @@ module ersem_shared
    ! jsasaki 2026-12-03: owner: O2 limitation is the default
    type (type_horizontal_standard_variable), parameter :: sediment_layer_1_oxygen_inventory = &
       type_horizontal_standard_variable(name='sediment_layer_1_oxygen_inventory',units='mmol O_2/m^2')
+   ! jsasaki 2026-12-03: T48 reaction rates and residual bottom-water supply for the O2 exchange.
+   type(type_global_standard_variable), parameter :: box_step_length = &
+      type_global_standard_variable(name='box_step_length',units='s')
+   type(type_bulk_standard_variable), parameter :: pel_sulfur_o2_demand = &
+      type_bulk_standard_variable(name='pel_sulfur_oxygen_demand',units='mmol O_2/m^3/d')
+   type(type_bulk_standard_variable), parameter :: pel_sulfur_h2s_demand = &
+      type_bulk_standard_variable(name='pel_sulfur_sulfide_demand',units='mmol S/m^3/d')
+   type(type_horizontal_standard_variable), parameter :: bed_reoxidation_o2_demand = &
+      type_horizontal_standard_variable(name='bed_reoxidation_oxygen_demand',units='mmol O_2/m^2/d')
+   type(type_horizontal_standard_variable), parameter :: remaining_bottom_o2_supply = &
+      type_horizontal_standard_variable(name='remaining_bottom_oxygen_supply',units='mmol O_2/m^2/d')
+
    ! jsasaki 2026-12-03: native-bed redox weights (NO3, Fe(III), SO4) in sediment layers 1 and 2.
    integer, parameter :: redox_no3 = 1, redox_fe = 2, redox_so4 = 3
    character(len=3), parameter :: redox_acceptor(3) = [character(len=3) :: "NO3", "Fe3", "SO4"]

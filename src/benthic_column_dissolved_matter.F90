@@ -42,6 +42,8 @@ module ersem_benthic_column_dissolved_matter
       ! jsasaki 2026-12-03: native nitrate with active redox uptake needs a nonnegative equilibrium fit.
       logical :: is_nitrate_profile
       type(type_horizontal_dependency_id) :: id_nitrate_redox_weight
+      ! jsasaki 2026-12-03: T48 direct G2 reactions and the water's remaining oxygen supply.
+      type(type_horizontal_dependency_id) :: id_bed_o2_demand, id_water_o2_remaining
       integer :: isw_o2_supply   ! jsasaki 2026-12-03: conservative G2 interface exchange
       real(rk) :: conc_lag = 0.0_rk     ! jsasaki 2026-10-18: Step 4b: relaxation time (d) of the lagged layer concentrations; 0 = off
       real(rk) :: cmix_scale = 1.0_rk   ! jsasaki 2026-10-07: unification family C wave 2: per-solute scale of the interface resistance (R_i/R_O2)
@@ -132,6 +134,9 @@ contains
             call self%fatal_error('initialize','isw_o2_supply requires composition o and last_layer 1')
          call self%get_parameter(self%h_supply,'o2_supply_half','mmol O_2/m^3', &
             'half-saturation of bottom-water oxygen uptake',default=1.0_rk)
+         ! jsasaki 2026-12-03: sulfur diagnostics are optional when there is no native sulfur cycle.
+         call self%register_dependency(self%id_bed_o2_demand, bed_reoxidation_o2_demand, required=.false.)
+         call self%register_dependency(self%id_water_o2_remaining, remaining_bottom_o2_supply, required=.false.)
          if (.not. (self%h_supply > 0.0_rk .and. self%h_supply < huge(1.0_rk))) &
             call self%fatal_error('initialize','o2_supply_half must be positive and finite')
       end if
@@ -347,7 +352,7 @@ contains
 
       integer  :: ilayer
       real(rk) :: c_pel,c_top,c_int,c_int_deep
-      real(rk) :: flux_pel, flux_cut
+      real(rk) :: flux_pel, flux_cut, bed_o2_demand, water_o2_remaining
       real(rk) :: sms_per_layer(nlayers),pw_sms_per_layer(nlayers),sms
       real(rk) :: Dm(nlayers), interface_state
       real(rk) :: c_bot,c_int_per_layer_eq(nlayers),H_eq,d_top
@@ -390,6 +395,15 @@ contains
       ! Combine depth-integrated sources applied to total and pore-water-only matter.
       ! Also convert time units: FABM source terms are given in s-1, and we need d-1.
       sms_per_layer = (sms_per_layer+pw_sms_per_layer)*86400
+
+      ! jsasaki 2026-12-03: sulfur writes directly to G2; include that debit in the profile
+      ! and flux calculation. It has already been applied to the state.
+      if (self%isw_o2_supply == 1) then
+         if (_AVAILABLE_HORIZONTAL_(self%id_bed_o2_demand)) then
+            _GET_HORIZONTAL_(self%id_bed_o2_demand, bed_o2_demand)
+            sms_per_layer(1) = sms_per_layer(1) - bed_o2_demand
+         end if
+      end if
 
       ! Column-integrated sources minus sinks (# m-2 d-1)
       sms = sum(sms_per_layer)
@@ -522,6 +536,14 @@ contains
          ! Thus, surface exchange = column-integrated production - net change (net change = relaxation)
          flux_pel = sms-(c_int_eq-(c_int+c_int_deep))/self%relax
          call limit_uptake_to_supply(self%h_supply,info%nonnegative .or. limit_nitrate_profile,c_pel,flux_pel,flux_cut)
+         ! jsasaki 2026-12-03: charge both sides the same realized flux after the water sulfur sinks.
+         if (self%isw_o2_supply == 1) then
+            if (_AVAILABLE_HORIZONTAL_(self%id_water_o2_remaining)) then
+               _GET_HORIZONTAL_(self%id_water_o2_remaining, water_o2_remaining)
+               flux_cut = flux_cut + min(0.0_rk, flux_pel + water_o2_remaining)
+               flux_pel = max(flux_pel, -water_o2_remaining)
+            end if
+         end if
          _SET_BOTTOM_EXCHANGE_(info%id_pel,flux_pel)
          _SET_HORIZONTAL_DIAGNOSTIC_(info%id_pbf,flux_pel)
          _SET_HORIZONTAL_DIAGNOSTIC_(info%id_cut,flux_cut)

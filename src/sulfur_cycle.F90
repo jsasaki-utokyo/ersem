@@ -68,6 +68,8 @@ module ersem_sulfur_cycle
       type(type_state_variable_id)      :: id_SO4a
       type(type_diagnostic_variable_id) :: id_SO4
       type(type_dependency_id)          :: id_temp, id_salt
+      ! jsasaki 2026-12-03: publish applied pelagic use of the barrier's two reactants.
+      type(type_diagnostic_variable_id) :: id_o2_demand, id_h2s_demand
       type(type_global_dependency_id)   :: id_hstep
       !<--- jsasaki 2026-11-23
 
@@ -111,7 +113,7 @@ contains
          call self%register_dependency(self%id_temp, standard_variables%temperature)
          call self%register_dependency(self%id_salt, standard_variables%practical_salinity)
          ! the host step length (s; 0 outside a trial = the instantaneous law), supplied by the box driver
-         call self%register_global_dependency(self%id_hstep, type_global_standard_variable(name='box_step_length', units='s'))
+         call self%register_global_dependency(self%id_hstep, box_step_length)
       end if
       !<--- jsasaki 2026-11-23
 
@@ -191,6 +193,14 @@ contains
 
       ! Register dependency on oxygen
       call self%register_state_dependency(self%id_O2, 'O2', 'mmol O_2/m^3', 'oxygen')
+
+      ! jsasaki 2026-12-03: internal rates for the shared bottom-water stock budget.
+      call self%register_diagnostic_variable(self%id_o2_demand, 'oxic_sulfur_O2_demand', 'mmol O_2/m^3/d', &
+           'applied pelagic sulfur oxygen demand', standard_variable=pel_sulfur_o2_demand, &
+           output=output_none, source=source_do)
+      call self%register_diagnostic_variable(self%id_h2s_demand, 'sulfur_H2S_demand', 'mmol S/m^3/d', &
+           'applied net pelagic sulfide demand', standard_variable=pel_sulfur_h2s_demand, &
+           output=output_none, source=source_do)
 
       ! Register diagnostic variables
       call self%register_diagnostic_variable(self%id_R_H2S_ox, 'R_H2S_ox', &
@@ -329,13 +339,15 @@ contains
          ! Set ODEs
          ! ============================================================
          ! H2S: consumed by oxidation, produced by disproportionation (3/4 of S0)
-         _SET_ODE_(self%id_H2S, -R_H2S_ox + 0.75_rk * R_S0_disp)
+         dH2S = -R_H2S_ox + 0.75_rk * R_S0_disp
+         _SET_ODE_(self%id_H2S, dH2S)
 
          ! S0: produced by H2S oxidation, consumed by oxidation/settling/disproportionation
          _SET_ODE_(self%id_S0, R_H2S_ox - R_S0_ox - R_S0_sink - R_S0_disp)
 
          ! O2: consumed by H2S oxidation and S0 oxidation
-         _SET_ODE_(self%id_O2, -0.5_rk * R_H2S_ox - 1.5_rk * R_S0_ox)
+         dO2 = -0.5_rk * R_H2S_ox - 1.5_rk * R_S0_ox
+         _SET_ODE_(self%id_O2, dO2)
 
          ! Alkalinity of sulfate regeneration (isw_ta = 1; see initialize)
          if (self%isw_ta == 1) _SET_ODE_(self%id_TA, -2.0_rk * R_S0_ox - 0.5_rk * R_S0_disp)
@@ -348,6 +360,10 @@ contains
             if (self%isw_ta == 1) _SET_DIAGNOSTIC_(self%id_ledger_sulf_TA, -2.0_rk * R_S0_ox - 0.5_rk * R_S0_disp)
          end if
          end if   ! jsasaki 2026-11-23: isw_law
+
+         ! jsasaki 2026-12-03: share the applied pelagic reaction terms with the bed barrier.
+         _SET_DIAGNOSTIC_(self%id_o2_demand, -dO2)
+         _SET_DIAGNOSTIC_(self%id_h2s_demand, -dH2S)
 
          ! Set diagnostics
          _SET_DIAGNOSTIC_(self%id_R_H2S_ox, R_H2S_ox)

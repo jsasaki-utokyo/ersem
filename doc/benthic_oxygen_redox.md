@@ -94,3 +94,37 @@ sulfide-S (+1 eq). 69-hour residuals of C, N-electron, Fe and S below 2e-13 mmol
 K6 debit zero; MUSE weights reproduced within 2.8e-16 over 480 records; in all 64 crossed-interface records layer-2
 nitrate and H2 uptake are zero. Remaining qualifications: the box configuration routes bed alkalinity to `zero_hz`
 (no prognostic bed alkalinity budget), and the host clipped G2 O2 69 times (2.98e6 mmol) in the 69-hour check.
+
+## Part 3 — inventory-limited reoxidation and bottom exchange (T48)
+
+<!-- jsasaki 2026-12-03: budget aerobic reoxidation against the oxygen reservoir that pays for it. -->
+
+With the T46 cascade, Tokyo Bay REDOX2 restored 1.76e10 mmol of bottom-water O2 and 6.03e9 mmol of
+layer-1 bed O2 by clipping over January–May 2023. The bed sulfide barrier had a very steep water-side
+O2 response in May. The largest bed-side oxygen demand added by the cascade was Fe(II) oxidation.
+Its mass-action rate already vanished at zero O2, but could consume the layer inventory in less than a
+37.5 s explicit step. The sulfur module debited G2 directly, so the G2 profile and exchange calculation
+previously included only the other reactions routed through the oxygen column.
+
+`benthic_sulfur_cycle/isw_o2_inventory_limit` defaults to 1. The non-Fe bed sulfur law also limits its
+Hill/PAR factor by layer-1 oxygen. Where the Euler host supplies `box_step_length`, a single
+factor constrains combined layer-1 oxidation of sulfide, S0, Fe(II), FeS and pyrite to 90% of G2 at the
+start of the trial. Apply it to reaction extents before computing any reactant loss, product gain or
+diagnostic. Unreacted reduced sulfur and iron stay in their respective forms. The resulting direct G2
+debit is visible to the T45 oxygen profile and exchange as a layer-1 demand. The debit is applied once.
+
+The water-column sulfur operator publishes its realized O2 and net sulfide use. The barrier uses what
+remains within 90% of the starting bottom-cell inventories, accounting for competing pelagic FeS
+scavenging in the sulfide cap. G2 uptake uses the remaining water O2 after pelagic sulfur and the barrier.
+The reserve allows for other simultaneous water tendencies. As in T45, the same realized exchange is
+applied with opposite signs to the water and bed. Where there is no host trial length, the instantaneous
+reaction laws and T45 water-side Monod apply. An explicit 0 restores the previous sulfur reaction and
+exchange wiring. The pelagic sulfur integrator is unchanged.
+
+For particulate profiles, net removal takes the mean depth of the existing material in the layer.
+A uniform removal at the layer midpoint can otherwise drive shallow profiles below zero, even
+when the layer still contains mass. The nonlegacy update uses the surface limit at zero depth
+and bounds thinning near zero by 24 times the current depth per day per layer contribution.
+Mass tendencies and source/sink stoichiometry are preserved.
+
+Tokyo Bay diagnosis and verification are in TB-FVCOM `box-ersem/docs/bed_o2_repairs_t48.md`.
