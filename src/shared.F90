@@ -77,4 +77,17 @@ module ersem_shared
    ! Zenith angle.
    type (type_horizontal_standard_variable),parameter :: zenith_angle = type_horizontal_standard_variable(name='zenith_angle',units='degrees')
 
+contains
+
+   ! jsasaki 2026-12-03: astra review t46 #1: project the independently relaxed interfaces onto the column.
+   ! Keep the oxic interface when the nitrate interface crosses it, so the middle layer collapses.
+   pure function ordered_sediment_interfaces(d1, d2, depth) result(interfaces)
+      real(rk), intent(in) :: d1, d2, depth
+      real(rk) :: interfaces(3)
+
+      interfaces(1) = min(depth, max(0.0_rk, d1))
+      interfaces(2) = min(depth, max(interfaces(1), d2))
+      interfaces(3) = depth
+   end function ordered_sediment_interfaces
+
 end module

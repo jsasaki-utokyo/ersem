@@ -6,6 +6,21 @@ it is switched, and what a configuration must set to use it. The newest entry is
 
 ---
 
+## 2026-12-03 — order native bed interfaces and keep the legacy REDOX configuration runnable (box-ersem T46b)
+
+<!-- jsasaki 2026-12-03: astra review t46 #1/#2. -->
+
+The native oxygen and nitrate interfaces already relaxed independently before T46 and can cross. H2 habitat,
+dissolved profiles and Fe reaction volumes now use the same ordered effective interfaces. When `D2m < D1m`,
+layer 2 collapses, H2 feeding stops and the reconstructed nitrate remains in layer 1. The reconstruction
+conserves `K3_n` and the prognostic interfaces retain their independent relaxation.
+
+Both values of `isw_bed_redox` register the optional `SO4a_pel` coupling and the `redox_SO4_pb_flux`
+diagnostic. The legacy pathways publish zero sulfate exchange, so the REDOX YAML can select them with
+only the switch changed. See part 2 of `doc/benthic_oxygen_redox.md`.
+
+---
+
 ## 2026-12-03: native bed organic-matter redox cascade, ON by default (box-ersem T46)
 
 <!-- jsasaki 2026-12-03: route H1 and H2 respiration through the available electron acceptors. -->

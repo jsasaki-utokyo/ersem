@@ -101,14 +101,15 @@ contains
       class (type_ersem_benthic_column),intent(in) :: self
       _DECLARE_ARGUMENTS_DO_BOTTOM_
 
-      real(rk) :: D1m,D2m
+      real(rk) :: D1m,D2m,interfaces(3)
 
       _HORIZONTAL_LOOP_BEGIN_
 
-         ! Compute depth of second layer from the depths of the bottom interfaces of layers 1 and 2.
+         ! jsasaki 2026-12-03: astra review t46 #1: use the effective habitat thickness for H2.
          _GET_HORIZONTAL_(self%id_D1m,D1m)
          _GET_HORIZONTAL_(self%id_D2m,D2m)
-         _SET_HORIZONTAL_DIAGNOSTIC_(self%id_layer2_thickness,D2m-D1m)
+         interfaces = ordered_sediment_interfaces(D1m,D2m,self%d_tot)
+         _SET_HORIZONTAL_DIAGNOSTIC_(self%id_layer2_thickness,interfaces(2)-interfaces(1))
 
       _HORIZONTAL_LOOP_END_
 

@@ -71,4 +71,18 @@ H1 share that O2 cannot meet and to H2. Fe(III) acts through the MUSE iron laws 
 (`isw_fe = 1`, ported 2026-10-07). ERSEM's bed has three layers (oxic, oxidised, reduced) instead of MUSE's resolved
 column, so the same laws act on layer means and the results are not identical to MUSE. Manganese is in neither model.
 
-Review: the implementation is reviewed by gpt-astra (owner request, 2026-12-03); the verdict is recorded here.
+### T46b review fixes (2026-12-03)
+
+<!-- jsasaki 2026-12-03: astra review t46 #1/#2. -->
+
+ERSEM already relaxed the oxygen and nitrate interfaces independently before T46. The T46 Tokyo Bay check
+recorded `D2m < D1m` in 61 of 480 saved box/time records. T46b keeps the prognostic states and orders the
+effective interfaces used by H2 habitat, dissolved profiles and Fe reactions. The effective oxic interface
+is `min(Dtot, max(0, D1m))`. The effective nitrate interface is `min(Dtot, max(D1eff, D2m))`.
+When the interfaces cross, layer 2 has zero thickness, nitrate inventory and H2 feeding. The nitrate
+profile partitions the column inventory `K3_n` between layers 1 and 2.
+
+The REDOX configuration can select the legacy pathways by changing only `isw_bed_redox` to 0. Both modes
+accept the optional `SO4a_pel` coupling and publish `redox_SO4_pb_flux`. Legacy mode reports zero exchange.
+See TB-FVCOM `box-ersem/reviews/ersem_o2/t46_astra_final.md` for the review and
+`box-ersem/scratch/fabm_build/muse26/t46b_fix.patch` for the fixes.

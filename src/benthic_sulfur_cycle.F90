@@ -819,6 +819,12 @@ contains
               'benthic alkalinity in layer 3')
       end if
 
+      ! jsasaki 2026-12-03: astra review t46 #2: keep the sulfate coupling and ledger in both modes.
+      call self%register_state_dependency(self%id_SO4a_pel,'SO4a_pel','mmol S/m^3', &
+           'sulfate anomaly in bottom water',required=.false.)
+      call self%register_diagnostic_variable(self%id_SO4_exchange,'redox_SO4_pb_flux','mmol S/m^2/d', &
+           'net sulfate return to the external reservoir (positive towards water)',source=source_do_bottom)
+
       ! jsasaki 2026-12-03: in cascade mode the child sees only states and the parent sees the realized rates.
       if (self%isw_bed_redox == 1) then
          allocate(redox)
@@ -838,13 +844,9 @@ contains
             call redox%register_dependency(redox%id_fe3,'iron_stock','mmol Fe/m^2','column reactive Fe(III)')
             call redox%request_coupling(redox%id_fe3,self%id_Fe3%link)
          end if
-         call self%register_state_dependency(self%id_SO4a_pel,'SO4a_pel','mmol S/m^3', &
-              'sulfate anomaly in bottom water',required=.false.)
          call redox%register_dependency(redox%id_SO4a,'sulfate_anomaly','mmol S/m^3','sulfate anomaly',required=.false.)
          call redox%request_coupling(redox%id_SO4a,self%id_SO4a_pel%link)
          call redox%register_dependency(redox%id_salt,standard_variables%practical_salinity)
-         call self%register_diagnostic_variable(self%id_SO4_exchange,'redox_SO4_pb_flux','mmol S/m^2/d', &
-              'net sulfate return to the external reservoir (positive towards water)',source=source_do_bottom)
          do ilay = 1, 2
             write(layer,'(i1)') ilay
             call redox%register_dependency(redox%id_no3(ilay),'nitrate_stock_'//layer,'mmol N/m^2','layer nitrate inventory')
@@ -909,7 +911,7 @@ contains
 
       real(rk) :: H2S_1, H2S_2, H2S_3, S0_1, S0_2, G2o, NO3_2
       real(rk) :: H2S_pel, S0_pel, O2_pel
-      real(rk) :: D1m, D2m, remin_rate, h_bottom
+      real(rk) :: D1m, D2m, remin_rate, h_bottom, interfaces(3), d1_state, d2_state
       real(rk) :: O2_conc_1, NO3_conc_2, f_O2, f_O2_pel, f_NO3
       real(rk) :: R_sulfate_red, R_H2S_ox_1, R_H2S_NO3_ox, R_S0_NO3_ox, R_S0_ox_1, R_S0_burial
       real(rk) :: R_ox_direct, R_ox_to_S0
@@ -972,9 +974,13 @@ contains
          _GET_(self%id_S0_pel, S0_pel)
          _GET_(self%id_O2_pel, O2_pel)
 
-         ! Get layer depths
-         _GET_HORIZONTAL_(self%id_D1m, D1m)
-         _GET_HORIZONTAL_(self%id_D2m, D2m)
+         ! jsasaki 2026-12-03: astra review t46 #1: use the same effective layers as the nitrate profile.
+         _GET_HORIZONTAL_(self%id_D1m, d1_state)
+         _GET_HORIZONTAL_(self%id_D2m, d2_state)
+         _GET_HORIZONTAL_(self%id_Dtot, Dtot)
+         interfaces = ordered_sediment_interfaces(d1_state,d2_state,Dtot)
+         D1m = interfaces(1)
+         D2m = interfaces(2)
 
          ! Get remineralization rate from H2 bacteria
          remin_rate = 0.0_rk
@@ -1209,9 +1215,9 @@ contains
          ! bottom-water-O2 Hill, the PAR gate and the G2o/D1m Monod.
          if (self%isw_fe == 1) then
             _GET_HORIZONTAL_(self%id_poro, poro)
-            _GET_HORIZONTAL_(self%id_Dtot, Dtot_fe)
+            Dtot_fe = interfaces(3)
             if (.not. (poro > 0.0_rk .and. poro < 1.0_rk .and. Dtot_fe > 0.0_rk .and. Dtot_fe < huge(1.0_rk) &
-                       .and. abs(D1m) < huge(1.0_rk) .and. abs(D2m) < huge(1.0_rk))) &
+                       .and. abs(d1_state) < huge(1.0_rk) .and. abs(d2_state) < huge(1.0_rk))) &
                call self%fatal_error('do_bottom', 'isw_fe: porosity must be in (0,1), the column depth and interfaces finite and positive')
             _GET_HORIZONTAL_(self%id_Fe2, Fe2_t)
             _GET_HORIZONTAL_(self%id_Fe3, Fe3_t)
@@ -1229,17 +1235,8 @@ contains
             FeS2_b = max(0.0_rk, FeS2_t) / Dtot_fe
             ! review round 1 #1, #2: the layer thicknesses are the true ones (they sum to Dtot); only the DENOMINATOR of a
             ! concentration is floored (hc, as the legacy code floors D1m at 0.1 mm), the reaction volume is not enlarged
-            ! jsasaki 2026-12-03: the native O2 and nitrate interfaces relax independently.
-            ! A crossed interface collapses that reaction layer, while the positive volumes sum to Dtot.
-            if (self%isw_bed_redox == 1) then
-               hl_fe(1) = min(Dtot_fe,max(0.0_rk,D1m))
-               hl_fe(2) = min(Dtot_fe,max(hl_fe(1),D2m)) - hl_fe(1)
-               hl_fe(3) = Dtot_fe - hl_fe(1) - hl_fe(2)
-            else
-               if (.not. (D1m >= 0.0_rk .and. D2m >= D1m .and. Dtot_fe >= D2m)) &
-                  call self%fatal_error('do_bottom','isw_fe: layer interfaces must satisfy 0 <= D1m <= D2m <= Dtot')
-               hl_fe = [D1m,D2m-D1m,Dtot_fe-D2m]
-            end if
+            ! jsasaki 2026-12-03: astra review t46 #1: use ordered reaction volumes in both modes.
+            hl_fe = [D1m,D2m-D1m,Dtot_fe-D2m]
             hc_fe = max(hl_fe, 0.0001_rk)
             S0_l = (/ S0_1, S0_2f, S0_3 /)
             qH2S_l = 0.0_rk; qO2_l = 0.0_rk; qNO3_l = 0.0_rk; S0b = 0.0_rk
@@ -1301,6 +1298,8 @@ contains
          ! Set ODEs
          ! ============================================================
          ! jsasaki 2026-12-03: negative sulfate uptake; oxidation returns sulfate to the same reservoir.
+         ! jsasaki 2026-12-03: astra review t46 #2: legacy mode reports zero sulfate exchange.
+         sulfate_exchange = 0.0_rk
          if (self%isw_bed_redox == 1) &
             sulfate_exchange = R_ox_direct + R_S0_ox_1 + R_S0_NO3_ox - R_sulfate_red
          ! Layer 3: H2S production from sulfate reduction, loss from FeS burial.
@@ -1600,8 +1599,8 @@ contains
 
          if (self%isw_bed_redox == 1) then
             if (_AVAILABLE_(self%id_SO4a_pel)) _SET_BOTTOM_EXCHANGE_(self%id_SO4a_pel,sulfate_exchange)
-            _SET_HORIZONTAL_DIAGNOSTIC_(self%id_SO4_exchange,sulfate_exchange)
          end if
+         _SET_HORIZONTAL_DIAGNOSTIC_(self%id_SO4_exchange,sulfate_exchange)
 
          ! Set diagnostics
          _SET_HORIZONTAL_DIAGNOSTIC_(self%id_R_sulfate_red, R_sulfate_red)
@@ -1646,7 +1645,7 @@ contains
       class(type_om_redox_weights), intent(in) :: self
       _DECLARE_ARGUMENTS_DO_BOTTOM_
       real(rk) :: d1, d2, depth, poro, o2, no3, fe3, so4, salt, anomaly
-      real(rk) :: h(2), qO2(2), inO2, inNO3, inFe, fSO4, fFeS, fe_share, weight(3)
+      real(rk) :: interfaces(3), h(2), qO2(2), inO2, inNO3, inFe, fSO4, fFeS, fe_share, weight(3)
       integer :: layer, acceptor
 
       _HORIZONTAL_LOOP_BEGIN_
@@ -1655,7 +1654,9 @@ contains
          _GET_HORIZONTAL_(self%id_Dtot,depth)
          _GET_HORIZONTAL_(self%id_poro,poro)
          _GET_HORIZONTAL_(self%id_o2,o2)
-         h = max([d1,d2-d1],0.0001_rk)
+         ! jsasaki 2026-12-03: astra review t46 #1: use effective depths for the concentration denominators.
+         interfaces = ordered_sediment_interfaces(d1,d2,depth)
+         h = max([interfaces(1),interfaces(2)-interfaces(1)],0.0001_rk)
          qO2 = [max(o2,0.0_rk)/(poro*h(1)),0.0_rk]
          fe3 = 0.0_rk
          if (self%fe_reduction) then

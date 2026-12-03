@@ -349,7 +349,7 @@ contains
       real(rk) :: c_pel,c_top,c_int,c_int_deep
       real(rk) :: flux_pel, flux_cut
       real(rk) :: sms_per_layer(nlayers),pw_sms_per_layer(nlayers),sms
-      real(rk) :: Dm(nlayers)
+      real(rk) :: Dm(nlayers), interface_state
       real(rk) :: c_bot,c_int_per_layer_eq(nlayers),H_eq,d_top
       real(rk) :: c_int_eq
       real(rk) :: norm_res_int,P_res_int
@@ -374,6 +374,10 @@ contains
          _GET_HORIZONTAL_(self%id_diff(ilayer),diff(ilayer))
          _GET_HORIZONTAL_(self%id_Dm(ilayer),Dm(ilayer))
       end do
+      ! jsasaki 2026-12-03: astra review t46 #1: use ordered geometry for the equilibrium fit.
+      ! Keep the raw interface state for relaxation toward equilibrium.
+      interface_state = Dm(self%last_layer)
+      Dm = ordered_sediment_interfaces(Dm(1),Dm(2),Dm(3))
 
       ! Retrieve column-integrated mass, lowermost pelagic concentration, and layer-specific depth-integrated sources.
       _GET_HORIZONTAL_(info%id_int,c_int)
@@ -492,7 +496,7 @@ contains
          end if
 
          ! Relax the depth of the bottom interface of the last layer towards equilibrium value
-         _SET_BOTTOM_ODE_(self%id_layer, (d_top - Dm(self%last_layer)) / self%relax)
+         _SET_BOTTOM_ODE_(self%id_layer, (d_top - interface_state) / self%relax)
 
          if (.not.info%nonnegative) then
             ! Deeper source terms are allowed to be non-zero [typically negative].
@@ -844,6 +848,9 @@ contains
          do ilayer=1,nlayers
             _GET_HORIZONTAL_(self%id_Dm(ilayer),d(ilayer))
          end do
+         ! jsasaki 2026-12-03: astra review t46 #1: partition the column stock over ordered layers.
+         ! A zero-thickness layer has zero inventory in the normalized profile.
+         d = ordered_sediment_interfaces(d(1),d(2),d(3))
          d(2:nlayers) = d(2:nlayers) - d(1:nlayers-1)
          _GET_HORIZONTAL_(self%id_poro,poro)
 
