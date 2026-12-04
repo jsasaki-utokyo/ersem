@@ -18,7 +18,8 @@ already held (isw_o2lim of 41cfcee, isw_no3red of a9bc3af, carbonate_engine_kw o
 82d67a2, dom_decay isw_law); main's version was kept. After the merge every module the tank uses has the
 snapshot's code, apart from main's own later additions: switches and defaults (restorable by setting them), the
 `rm` bug fix (not restorable) and diagnostics main registers in addition, all listed below. Restoring the snapshot
-settings restores the snapshot's switch-controlled equations, not its output inventory, and not the double sinking of a
+settings restores the snapshot's switch-controlled equations; it can still leave additional outputs (the
+mesozooplankton ledger, when enabled), and it does not restore the double sinking of a
 producer with `rm > 0` (fixed in main, see the `rm` row).
 
 New in main, all default off (former behaviour):
