@@ -34,15 +34,17 @@ New in main, all default off (former behaviour):
 - `sulfur_cycle`: `common47` expressions with `k_hs47`, `k_s047`, `k_disp47`.
 - `benthos_shared_laws`, `shared`, `ersem_model_library`, `CMakeLists.txt`: the support for the above.
 
-Defaults of main that differ from the snapshot. A configuration that needs the snapshot behaviour must set
-these explicitly:
+Main-only differences from the snapshot, by kind (astra review r3 #9). Configurable defaults: set them explicitly to
+get the snapshot behaviour (first three rows). Arithmetic change: the `rm` row cannot be undone by a setting.
+Internal registrations without output: `sulfur_cycle` registers `oxic_sulfur_O2_demand` and `sulfur_H2S_demand`
+(`output_none`, for the shared bottom-water O2 budget of 2026-12-03); they add no output variable.
 
 | instance type | parameter | main default | snapshot | note |
 |---|---|---|---|---|
 | primary_producer, microzooplankton, mesozooplankton | `isw_o2lim` | 1 | 0 | owner 2026-12-03 |
 | mesozooplankton | `isw_winter_o2` | 1 | (absent = 0) | box-ersem T49 |
 | microzooplankton, mesozooplankton | `o2lim_Kresp`, `o2lim_Kfeed`, `o2lim_Kmort`, `o2lim_sdm` | defaults given | required | only read with `isw_o2lim = 1` |
-| primary_producer | `rm` > 0 | applied once | applied twice in the water | c07bbac; producers with `rm = 0` unchanged |
+| primary_producer | `rm` > 0 | applied once | applied twice in the water | c07bbac (a bug fix, not a default: no setting restores it); producers with `rm = 0` unchanged |
 
 The rev49 photon cap (`closure49`) sits next to the other optional cap of the gross rate (`isw_o2inh`),
 with its own copy of the CO2 enhancement factor: in the snapshot's position it changed the compiled
