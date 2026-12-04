@@ -20,13 +20,14 @@ snapshot's code, apart from main's own later additions, which are behind switche
 listed below.
 
 New in main, all default off (former behaviour):
-- `light50` and `light_endpoint50` (new models, selected by name `ersem/light50`): MUSE's single-source
-  endpoint light law with conservative photon diagnostics, reading `light54.nml`.
+- `light50` (one new model, selected by name `ersem/light50`) with its helper module `light_endpoint50`: MUSE's
+  single-source endpoint light law with conservative photon diagnostics. Enabled by `light50.nml`
+  (`lightbudget50 = .true.`); the rev54 options are read from `light54.nml` and need that endpoint law.
 - `light`: rev49 conservative surface/reserve and attached-law branch (`closure49`, `closure49_*`).
 - `primary_producer`: `receipts51` (accepted-extent counters in a child model `counters51`), `closure49`
   photon allocation, `o2lim_rainr` diagnostic (only with `isw_o2lim = 1` and calcify).
-- `bacteria_docdyn`: `o2law_mask` (bits 1 Q10 law, 2 uptake limiter after the substrate cap, 4 yield, 8 rest
-  respiration to mortality) with `o2law_K`, `o2law_n`; mask 0 registers nothing.
+- `bacteria_docdyn`: `o2law_mask` (bits 1 Q10 law, 2 uptake limiter after the substrate cap, 4 yield, 8 withheld
+  rest respiration to mortality) with `o2law_K`, `o2law_n`; mask 0 registers nothing.
 - `nitrification`: `common47` (shared water bimolecular law, `k20_water47`); `nit51` (default off) replaces the
   nitrification rate by the rev51 law `nitrification51(T, NH4, O2, activity51)` with parameter `activity51`, and
   accumulates that rate in the `extent51` counter.
