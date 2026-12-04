@@ -18,14 +18,17 @@ already held (isw_o2lim of 41cfcee, isw_no3red of a9bc3af, carbonate_engine_kw o
 82d67a2, dom_decay isw_law); main's version was kept. After the merge every module the tank uses has the
 snapshot's code, apart from main's own later additions: switches and defaults (restorable by setting them), the
 `rm` bug fix (not restorable) and diagnostics main registers in addition, all listed below. Restoring the snapshot
-settings restores the snapshot equations, not necessarily its output inventory.
+settings restores the snapshot's switch-controlled equations, not its output inventory, and not the double sinking of a
+producer with `rm > 0` (fixed in main, see the `rm` row).
 
 New in main, all default off (former behaviour):
 - `light50` (one new model, selected by name `ersem/light50`) with its helper module `light_endpoint50`: MUSE's
   single-source endpoint light law with conservative photon diagnostics. Enabled by `light50.nml`
   (`lightbudget50 = .true.`) together with `closure49: true` on the `light50` instance and its geometry parameters
   (the endpoint law uses the closure49 absorption); the rev54 options are read from `light54.nml`. Complete gated
-  configuration: nippon-steel `case/carb_s10m/docs/carb_s10m/rev54/records/best9/inputs/arm0/fabm.yaml`.
+  configuration: the whole directory nippon-steel `case/carb_s10m/docs/carb_s10m/rev54/records/best9/inputs/arm0/`
+  (`fabm.yaml` holds the FABM settings; the companion namelists `light50.nml`, `light51.nml` (e.g. `return51 = 0.4`,
+  default 0) and `light54.nml`, and the endpoint files hashed by `light_endpoint50`, including `endpoint_tables50.nc`).
 - `light`: rev49 conservative surface/reserve and attached-law branch (`closure49`, `closure49_*`).
 - `primary_producer`: `receipts51` (accepted-extent counters in a child model `counters51`), `closure49`
   photon allocation, `o2lim_rainr` diagnostic (only with `isw_o2lim = 1` and calcify).
