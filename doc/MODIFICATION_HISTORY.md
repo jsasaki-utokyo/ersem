@@ -17,7 +17,10 @@ three-way merge (base d85513a, ours main, theirs the snapshot). Conflicts were c
 already held (isw_o2lim of 41cfcee, isw_no3red of a9bc3af, carbonate_engine_kw of a7ae58a, the CMass fix of
 82d67a2, dom_decay isw_law); main's version was kept. After the merge every module the tank uses has the
 snapshot's code, apart from main's own later additions: switches and defaults (restorable by setting them), the
-`rm` bug fix (not restorable) and diagnostics main registers in addition, all listed below. Restoring the snapshot
+`rm` bug fix (not restorable) and diagnostics main registers in addition, listed below. Older main options
+(documented in their own entries further down, not repeated here) also stay available, e.g. `iswTemp = 3`,
+`isw_agg_pool` (primary_producer) and `sulfur_cycle` `isw_law = 1`; the ported `common47` expressions run in the
+`isw_law = 0` branch. Restoring the snapshot
 settings restores the snapshot's switch-controlled equations; it can still leave additional outputs (the
 mesozooplankton ledger, when enabled), and it does not restore the double sinking of a
 producer with `rm > 0` (fixed in main, see the `rm` row).
