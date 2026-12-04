@@ -26,8 +26,10 @@ New in main, all default off (former behaviour):
 - `primary_producer`: `receipts51` (accepted-extent counters in a child model `counters51`), `closure49`
   photon allocation, `o2lim_rainr` diagnostic (only with `isw_o2lim = 1` and calcify).
 - `bacteria_docdyn`: `o2law_mask` (bits 1 Q10 law, 2 uptake limiter after the substrate cap, 4 yield, 8 rest
-  respiration to mortality) with `o2law_K`, `o2law_n`; `activity51`; mask 0 registers nothing.
-- `nitrification`: `common47` (shared water bimolecular law, `k20_water47`), `nit51` ledger.
+  respiration to mortality) with `o2law_K`, `o2law_n`; mask 0 registers nothing.
+- `nitrification`: `common47` (shared water bimolecular law, `k20_water47`); `nit51` (default off) replaces the
+  nitrification rate by the rev51 law `nitrification51(T, NH4, O2, activity51)` with parameter `activity51`, and
+  accumulates that rate in the `extent51` counter.
 - `sulfur_cycle`: `common47` expressions with `k_hs47`, `k_s047`, `k_disp47`.
 - `benthos_shared_laws`, `shared`, `ersem_model_library`, `CMakeLists.txt`: the support for the above.
 
@@ -216,7 +218,7 @@ Made by the nippon-steel / muse rev53 work (`~/Github/muse/docs/carb_s10m/rev53/
 |---|---|---|---|
 | `primary_producer`, `microzooplankton`, `mesozooplankton`, `benthos_shared_laws` | `isw_o2lim` (0) and its `o2lim_*` keys | O2 limitation of rest respiration and feeding, unmet part to lysis / mortality | the port of ersem 41cfcee (box-ersem), re-marked `jsasaki 2026-11-26: rev53 E1/E2` |
 | `primary_producer`, `pom_decay` | none | light-response guard (E4, ersem bf61176 + da38386) and shared `CMass` (E7, ersem 82d67a2) | ports of the commits named |
-| `bacteria_docdyn` | `o2law_mask` (0; bits 1 Q10 law, 2 uptake limiter, 4 saturation-dependent yield, 8 rest respiration with withheld maintenance), `o2law_K` (3.0), `o2law_n` (1.0); diagnostics `o2law_bits`, `o2law_F`, `o2law_rest_unl` and others | pelagic bacteria B1 O2 law (rev53 part B) | NEW in the MUSE copy only; not ported to this fork; port only with its gates (muse `docs/carb_s10m/rev53/stage2_merged.md`) |
+| `bacteria_docdyn` | `o2law_mask` (0; bits 1 Q10 law, 2 uptake limiter, 4 saturation-dependent yield, 8 rest respiration with withheld maintenance), `o2law_K` (3.0), `o2law_n` (1.0); diagnostics `o2law_bits`, `o2law_F`, `o2law_rest_unl` and others | pelagic bacteria B1 O2 law (rev53 part B) | ported into this fork 2026-12-03 (8c52760, default 0, see the top entry); gates: muse `docs/carb_s10m/rev53/stage2_merged.md` |
 
 Adoption evidence: `~/Github/muse/docs/carb_s10m/rev53/stage3.md` (audited PASS), `~/Github/muse/docs/MODIFICATION_HISTORY.md` (2026-11-28 entry).
 
