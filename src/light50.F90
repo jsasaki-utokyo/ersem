@@ -126,6 +126,8 @@ contains
       class(type_ersem_light50),intent(in)::self
       _DECLARE_ARGUMENTS_DO_
       real(rk)::q,a,p,phy,dz,source
+      if (allocate_photons54 .and. .not.self%receipts51) & ! jsasaki 2026-12-06: require the water energy operands for the common closure.
+         call self%fatal_error('do','refit C photons require receipts51')
       if(.not.self%receipts51) return
       _LOOP_BEGIN_
          _GET_HORIZONTAL_(self%id_I_0,source)
@@ -133,7 +135,14 @@ contains
          _GET_(self%id_phy49,phy)
          q=max(source,0._rk)*self%pEIR_eowX*S50/A050/dz
          a=q*removed50;p=a*phy/max(.65_rk,phy)
-         _SET_ODE_(self%id_return51,q*recycled51) ! jsasaki 2026-11-14: rev51 fix1 integrate same accepted return allocation
+         if (allocate_photons54) then
+            q = photon54_now(q54)/dz
+            a = photon54_now(water54)/dz
+            p = a*phy/max(.65_rk,phy)
+            _SET_ODE_(self%id_return51,photon54_now(returned54)/dz)
+         else
+            _SET_ODE_(self%id_return51,q*recycled51) ! jsasaki 2026-12-06: keep the original return integral in the off path.
+         end if
          _SET_ODE_(self%id_q051,q)
          _SET_ODE_(self%id_abs51,a)
          _SET_ODE_(self%id_pel51,p)
@@ -151,6 +160,8 @@ contains
 
       _GET_HORIZONTAL_(self%id_I_0,buffer)
 
+      if (allocate_photons54 .and. (.not.self%closure49 .or. self%pEIR_eowX /= 1._rk)) &
+         call self%fatal_error('get_light','refit C photons require closure49 and pEIR_eow=1')
       if (buffer.lt.0._rk) buffer=0._rk
 
       _VERTICAL_LOOP_BEGIN_
@@ -167,6 +178,7 @@ contains
             if(lightbudget50) then
                xEPS=.65_rk
                abs49=buffer*self%pEIR_eowX*S50/A050/dz*removed50
+               if (allocate_photons54) abs49=photon54_now(water54)/dz
                budget49=abs49/max(xEPS,phy49)
             else
                budget49=buffer*self%pEIR_eowX*self%closure49_absorption/max(xEPS,phy49)
@@ -190,6 +202,13 @@ contains
 ! jsasaki 2026-11-14: rev51 END ersem/src/light50.F90 conservative return/activity/accepted diagnostics
             end if
 ! jsasaki 2026-11-13: rev50 END registered single-source endpoint light law / rollback / float64 receipts
+            if (allocate_photons54) then
+               input49=photon54_now(q54)/dz
+               abs49=photon54_now(water54)/dz
+               pel49=abs49*phy49/max(.65_rk,phy49); bg49=abs49-pel49
+               bed49=dot_product(photon54_weight,photon54_now(bed54_first:bed54_last))/dz
+               unused49=(photon54_now(wall_abs54)+photon54_now(escape54))/dz
+            end if
             res49=input49-pel49-bg49-bed49-unused49
             if(min(abs49,pel49,bg49,bed49,unused49)<-1e-12_rk.or. &
                abs(res49)>1e-10_rk*max(1._rk,input49)) call self%fatal_error('get_light','rev49 native photon ledger')

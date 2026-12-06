@@ -24,10 +24,65 @@ module light_endpoint50
    logical :: meas54=.false.,bedpar54=.false.
    real(real64) :: kd54=0._real64,depth54(2)=0._real64
 !<--- jsasaki 2026-11-28
+
+   ! Shared only with the opt-in MUSE closure host. Powers are W/m2, on the
+   ! tank reference area except for the two bed entries (per patch area).
+   integer, parameter :: q54=1, water54=2, wall_input54=3, wall_abs54=4, escape54=5, returned54=6
+   integer, parameter :: bed54_first=7, bed54_last=8
+   logical :: allocate_photons54 = .false.
+   real(real64) :: photon54_weight(2) = [1._real64,0._real64]
+   real(real64) :: photon54_now(8)=0._real64, photon54_bed(8)=0._real64
+   real(real64) :: photon54_window(8)=0._real64, photon54_total(8)=0._real64, photon54_seconds=0._real64
 contains
+
+   pure logical function photon54_closes(q, water, wall, bed, escape) result(ok)
+      real(real64), intent(in) :: q, water, wall, bed, escape
+      real(real64) :: tol, before_escape
+      tol = 1.e-12_real64
+      if (q > 0._real64) tol = 1.e-9_real64*q
+      before_escape = q-water-wall-bed
+      ok = all(ieee_is_finite([q,water,wall,bed,escape,before_escape])) .and. &
+         min(q,water,wall,bed,escape,before_escape) >= -tol .and. abs(before_escape-escape) <= tol
+   end function
+
+   subroutine refresh_photon54(source)
+      real(real64), intent(in) :: source
+      real(real64) :: q, water, wall, absorbed, escape, old_bed, bed(2), bed_total, tau_trans, total, scale
+      if (.not. allocate_photons54) return
+      if (.not.ieee_is_finite(source) .or. source < 0._real64) error stop 'refit C: invalid incident PAR'
+      photon54_now = 0._real64
+      if (source == 0._real64) return
+
+      q = source*S50/A050
+      tau_trans = exp(-return_tau51)
+      water = q*removed50
+      wall = q*transmitted50(1)
+      absorbed = wall*(1._real64-tau_trans)
+      escape = (1._real64-return51)*(wall*tau_trans + q*(transmitted50(4) + &
+         sum(transmitted50(2:3)*(1._real64-footprint50))))
+      old_bed = q*sum(transmitted50(2:3)*footprint50)
+      if (.not.photon54_closes(q,water,absorbed,old_bed,escape) .or. &
+          .not.all(ieee_is_finite([wall,recycled51,return_tau51])) .or. &
+          min(wall,recycled51,return_tau51) < 0._real64) error stop 'refit C: invalid original photon partition'
+
+      bed = source*exp(-kd54*depth54)
+      bed_total = dot_product(photon54_weight,bed)
+      total = water+absorbed+escape
+      if (q < bed_total .or. total <= 0._real64) error stop 'refit C: infeasible measured bed photon allocation'
+      scale = (q-bed_total)/total
+      photon54_now = [q,scale*water,scale*wall,scale*absorbed,scale*escape,scale*q*recycled51,bed]
+      if (.not.photon54_closes(q,photon54_now(water54),photon54_now(wall_abs54),bed_total,photon54_now(escape54))) &
+         error stop 'refit C: corrected photon allocation does not close before bed escape'
+   end subroutine
+
 ! jsasaki 2026-11-14: rev51 BEGIN ersem/src/light_endpoint50.F90 conservative return/activity/accepted diagnostics
    subroutine accept_source51(source,seconds)
       real(real64),intent(in)::source,seconds
+      if (allocate_photons54) then
+         photon54_window = photon54_window + seconds*photon54_now
+         photon54_total = photon54_total + seconds*photon54_now
+         photon54_seconds = photon54_seconds + seconds
+      end if
       if(return51==0._real64) return
       source_integral51=source_integral51+max(source,0._real64)*seconds ! jsasaki 2026-11-14: rev51 fix1 exact host forcing quadrature
       source_seconds51=source_seconds51+seconds
