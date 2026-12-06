@@ -177,9 +177,15 @@ contains
 ! jsasaki 2026-11-13: rev50 BEGIN registered single-source endpoint light law / rollback / float64 receipts
             if(lightbudget50) then
                xEPS=.65_rk
-               abs49=buffer*self%pEIR_eowX*S50/A050/dz*removed50
-               if (allocate_photons54) abs49=photon54_now(water54)/dz
-               budget49=abs49/max(xEPS,phy49)
+               ! jsasaki 2026-12-06: refit C off gate 144280: keep the original two statements adjacent in the off
+               ! path; a statement between them changed the last bit of budget49 under ifx -O3 in lit closures.
+               if (allocate_photons54) then
+                  abs49=photon54_now(water54)/dz
+                  budget49=abs49/max(xEPS,phy49)
+               else
+                  abs49=buffer*self%pEIR_eowX*S50/A050/dz*removed50
+                  budget49=abs49/max(xEPS,phy49)
+               end if
             else
                budget49=buffer*self%pEIR_eowX*self%closure49_absorption/max(xEPS,phy49)
             end if
