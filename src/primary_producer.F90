@@ -119,6 +119,10 @@ module ersem_primary_producer
       ! and deposits at the same velocity (removed at the bed, no target). 0 (default) = former behaviour, no N.
       integer  :: isw_wsize
       real(rk) :: wsize_b, wsize_max, wsize_eps
+      ! jsasaki 2026-12-07: T53: senescence of the aggregate pool (sinking aggregates die and decompose in the water):
+      ! extra lysis m_agg (1/d, nutrient-independent) whose products are particulate in the fraction pe_mort (the rest
+      ! labile DOM, R1); m_agg = 0 (default) = former behaviour
+      real(rk) :: m_agg, pe_mort
       type (type_state_variable_id)      :: id_nagg
       !<--- jsasaki 2026-12-07
 
@@ -282,6 +286,12 @@ contains
            default=0.5_rk, minimum=0.0_rk)
       call self%get_parameter(self%wsize_max, 'wsize_max', 'm/d', 'upper cap of the size-dependent sinking velocity', &
            default=100.0_rk, minimum=0.0_rk)
+      call self%get_parameter(self%m_agg, 'm_agg', '1/d', 'senescence lysis of the aggregate pool (0: none)', &
+           default=0.0_rk, minimum=0.0_rk)
+      call self%get_parameter(self%pe_mort, 'pe_mort', '-', 'particulate fraction of the senescence products', &
+           default=1.0_rk, minimum=0.0_rk, maximum=1.0_rk)
+      if (self%m_agg > 0.0_rk .and. self%isw_agg_pool /= 1) &
+         call self%fatal_error('initialize', 'm_agg > 0 requires isw_agg_pool = 1')
       call self%get_parameter(self%wsize_eps, 'wsize_eps', 'mg C/m^3', 'offset of the mean-size ratio (empty pool: r = 1)', &
            default=1.0e-3_rk, minimum=1.0e-12_rk)
       !<--- jsasaki 2026-12-07
@@ -766,6 +776,12 @@ contains
          pe_RP = MIN(self%qplc/(qpc+ZeroX), self%qnlc/(qnc+ZeroX), 1.0_rk)
          ! Apply minimum POM fraction for lysis (jsasaki 2026-03-03)
          pe_RP = MAX(pe_RP, self%pe_RP_lysis)
+         !---> jsasaki 2026-12-07: T53: senescence of the aggregate pool, its own particulate fraction
+         if (self%m_agg > 0.0_rk) then
+            pe_RP = (pe_RP*sdo + self%pe_mort*self%m_agg)/(sdo + self%m_agg)
+            sdo = sdo + self%m_agg
+         end if
+         !<--- jsasaki 2026-12-07
 
          ! Specific loss (1/d) and carbon loss (mg C/m3/d) to particulate matter due to lysis
          sPIRP = pe_RP*sdo
