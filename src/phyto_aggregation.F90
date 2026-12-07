@@ -37,6 +37,10 @@
 ! velocity w_A = min(w_ref r**w_b, w_max), the receiver's law: give the same rm, wsize_b, wsize_max) sweep the slow
 ! single cells:  k_ds = E_ds (pi/4) d_A^2 w_A n_A = 1.5 E_ds phiA w_A / d_A; the aggregates among themselves lose
 ! number at k_ds/2 (a polydisperse population). k_ds joins k_sc.
+! Growth-state stickiness (stick_max > 1; Kiorboe et al. 1990 Mar. Biol. 107:235, stickiness x10-100 when growth stops):
+! every collision efficiency (alpha_c, alpha_A) is multiplied by 1 + (stick_max - 1) (1 - iN), iN = min(iNp, iNn) the
+! nutrient-quota factor of the single cells (donor1..3 = c, n, p) as in primary_producer (Limnut = 1; give the producer's
+! qnlc, qplc, xqcn, xqcp). stick_max = 1 (default): none.
 ! k_sc joins k_agg in the transfer of every constituent. The growing r raises the sinking velocity of the receiver
 ! (primary_producer). isw_size = 0 (default): none of this, the former module.
 !
@@ -67,6 +71,7 @@ module ersem_phyto_aggregation
       integer  :: isw_size                                                                 ! T53
       real(rk) :: v_A, e_A, alpha_A, k_f, r_eps                                            ! T53
       real(rk) :: E_ds, d_ref, w_ref, w_b, w_max                                           ! T53 differential settling
+      real(rk) :: stick_max, qnlc, qplc, xqcn, xqcp                                        ! T53 growth-state stickiness
    contains
       procedure :: initialize => aggregation_initialize
       procedure :: do         => aggregation_do
@@ -127,6 +132,14 @@ contains
                               default=0.5_rk, minimum=0.0_rk)
       call self%get_parameter(self%w_max, 'w_max', 'm/d', 'cap of the sinking velocity (receiver wsize_max)', &
                               default=100.0_rk, minimum=0.0_rk)
+      call self%get_parameter(self%stick_max, 'stick_max', '-', 'stickiness factor at full nutrient limitation (1: none)', &
+                              default=1.0_rk, minimum=1.0_rk)
+      call self%get_parameter(self%qnlc, 'qnlc', 'mmol N/mg C', 'minimum N:C of the cells (producer qnlc)', default=0.0042_rk)
+      call self%get_parameter(self%qplc, 'qplc', 'mmol P/mg C', 'minimum P:C of the cells (producer qplc)', default=0.00015_rk)
+      call self%get_parameter(self%xqcn, 'xqcn', '-', 'N limitation threshold over Redfield (producer xqcn)', default=1.0_rk)
+      call self%get_parameter(self%xqcp, 'xqcp', '-', 'P limitation threshold over Redfield (producer xqcp)', default=1.0_rk)
+      if (self%stick_max > 1.0_rk .and. self%ntarget < 3) &
+         call self%fatal_error('initialize', 'stick_max > 1 needs donor1..3 = c, n, p')
       if (self%isw_size == 1) then
          call self%register_state_dependency(self%id_number, 'number', 'mg C/m^3', 'aggregate number (receiver N)')
          call self%register_diagnostic_variable(self%id_k_sc, 'k_sc', '1/d', 'single cells scavenged by aggregates, specific rate')
@@ -164,6 +177,7 @@ contains
 
       real(rk) :: sqrt_eps, eps, gamma_c, gamma2_b, c1, c1a, cuse, phi1, q, k_coll, k_lin, k_agg, k_dis, x1, x2, tot
       real(rk) :: nagg, r, phiA, k_sc, k_aa, k_frag, k_ds, d_A, w_A                        ! T53
+      real(rk) :: stick, cn, cp, iNn, iNp                                                  ! T53 stickiness
       integer  :: i
 
       _LOOP_BEGIN_
@@ -185,7 +199,17 @@ contains
             cuse = max(0.0_rk, c1)
          end if
          phi1 = self%v_C*cuse
-         q = (8.0_rk/pi_agg)*self%alpha_c*gamma_c   ! s-1 per unit of phi1
+         !---> jsasaki 2026-12-07: T53 growth-state stickiness
+         stick = 1.0_rk
+         if (self%stick_max > 1.0_rk .and. c1 > 0.0_rk) then
+            _GET_(self%id_donor(2), cn)
+            _GET_(self%id_donor(3), cp)
+            iNn = min(1.0_rk, max(0.0_rk, (cn/c1 - self%qnlc)/(self%xqcn*1.26e-2_rk - self%qnlc)))
+            iNp = min(1.0_rk, max(0.0_rk, (cp/c1 - self%qplc)/(self%xqcp*7.86e-4_rk - self%qplc)))
+            stick = 1.0_rk + (self%stick_max - 1.0_rk)*(1.0_rk - min(iNn, iNp))
+         end if
+         !<--- jsasaki 2026-12-07
+         q = (8.0_rk/pi_agg)*self%alpha_c*stick*gamma_c   ! s-1 per unit of phi1 (stick = 1 unless stick_max > 1)
          k_coll = q*phi1                              ! s-1
          k_lin = self%k0/sec_per_day                  ! s-1
          k_agg = k_lin + k_coll
@@ -195,7 +219,7 @@ contains
             _GET_(self%id_number, nagg)
             r = max(1.0_rk, (max(0.0_rk, c1a) + self%r_eps)/(max(0.0_rk, nagg) + self%r_eps))
             phiA = self%v_A*max(0.0_rk, c1a)*r**self%e_A
-            k_sc = (8.0_rk/pi_agg)*self%alpha_A*gamma_c*phiA        ! s-1
+            k_sc = (8.0_rk/pi_agg)*self%alpha_A*stick*gamma_c*phiA  ! s-1
             k_ds = 0.0_rk
             if (self%E_ds > 0.0_rk) then
                d_A = self%d_ref*r**((1.0_rk + self%e_A)/3.0_rk)
