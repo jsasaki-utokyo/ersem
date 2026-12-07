@@ -12,6 +12,11 @@ module ersem_pelagic_base
 !  default: all is private.
    private
 
+   ! jsasaki 2026-12-07: T53 review #1: the deposition as a module procedure, so an extension (primary_producer pp_do_bottom)
+   ! can call it with its own polymorphic self (calling self%type_ersem_pelagic_base%do_bottom would dispatch
+   ! get_sinking_rate to the base type and lose the extension's sinking law)
+   public :: pelagic_base_do_bottom
+
    type,extends(type_particle_model),public :: type_ersem_pelagic_base
       type (type_state_variable_id)                 :: id_c,id_n,id_p,id_f,id_s,id_chl,id_h,id_e
       type (type_horizontal_dependency_id)          :: id_bedstress,id_wdepth
@@ -322,6 +327,12 @@ contains
        _LOOP_END_
    end subroutine
 
+
+   subroutine pelagic_base_do_bottom(self,_ARGUMENTS_DO_BOTTOM_)   ! jsasaki 2026-12-07: T53 review #1
+      class (type_ersem_pelagic_base), intent(in) :: self
+      _DECLARE_ARGUMENTS_DO_BOTTOM_
+      call do_bottom(self,_ARGUMENTS_DO_BOTTOM_)
+   end subroutine pelagic_base_do_bottom
 
    subroutine do_bottom(self,_ARGUMENTS_DO_BOTTOM_)
       class (type_ersem_pelagic_base), intent(in) :: self

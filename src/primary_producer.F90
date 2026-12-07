@@ -1135,7 +1135,9 @@ contains
 
       real(rk) :: w, tbed, density, nagg
 
-      call self%type_ersem_pelagic_base%do_bottom(_ARGUMENTS_DO_BOTTOM_)
+      ! jsasaki 2026-12-07: T53 review #1: the polymorphic self, so the deposition uses this type's get_sinking_rate
+      ! (nutrient-stress sinking resm, size-dependent aggregate sinking) as before the override
+      call pelagic_base_do_bottom(self,_ARGUMENTS_DO_BOTTOM_)
       if (self%isw_wsize /= 1 .or. self%ndeposition == 0) return
       _HORIZONTAL_LOOP_BEGIN_
          w = max(0._rk, get_sinking_rate(self,_ARGUMENTS_LOCAL_))
