@@ -24,6 +24,18 @@
 ! both coagulation (gamma_c) and break-up (gamma2_b = gamma_c^2). c_star > 0 replaces the single-cell carbon of the
 ! collision term by that fixed value (the concentration-independent control AGL); 0 (default) = the actual carbon.
 !
+! T53 (jsasaki 2026-12-07, TB-FVCOM box-ersem docs/aggregate_size_t53.md): isw_size = 1 links the aggregate number N of
+! the receiver (primary_producer isw_wsize = 1; N in units of the carbon of one reference aggregate) and adds, with
+! r = (C_A + r_eps)/(N + r_eps) >= 1 the mean aggregate carbon over the reference:
+!   phiA     = v_A C_A r**e_A                                       aggregate (porous) volume fraction, e_A = 3/D - 1
+!   k_sc     = (8/pi) alpha_A gamma_c phiA                           single cells scavenged by aggregates   [s-1]
+!   dN/dt    = (k_lin + k_coll) C_1                                  new aggregates of the reference size
+!              - (1/2) (8/pi) alpha_A gamma_c phiA N                  aggregate-aggregate coagulation
+!              - k_dis N + k_frag max(0, C_A - N)                     break-up to cells (r kept), fragmentation (r -> 1)
+!   k_frag   = min(k_f gamma2_b / gamma_b^2, k_dis_max)
+! k_sc joins k_agg in the transfer of every constituent. The growing r raises the sinking velocity of the receiver
+! (primary_producer). isw_size = 0 (default): none of this, the former module.
+!
 ! Rates are given per day (the time unit of the module is the day, as in all ERSEM modules) except nu, gamma_b
 ! and the shear, which are SI; internal arithmetic is in SI (s-1) and converted to the module time unit at the end.
 
@@ -42,10 +54,14 @@ module ersem_phyto_aggregation
    type, extends(type_base_model), public :: type_ersem_phyto_aggregation
       type (type_state_variable_id)     :: id_donor(max_target), id_receiver(max_target)
       type (type_dependency_id)         :: id_sqrt_eps, id_eps, id_shear
+      type (type_state_variable_id)     :: id_number                                     ! T53
+      type (type_diagnostic_variable_id) :: id_k_sc, id_r_agg, id_k_aa                   ! T53
       type (type_diagnostic_variable_id) :: id_k_agg, id_k_dis, id_gamma_c, id_phi1, id_f_agg
       type (type_diagnostic_variable_id) :: id_flux_coll, id_flux_lin, id_flux_rev
       integer  :: ntarget, shear_source
       real(rk) :: alpha_c, v_C, k0, k_d, gamma_b, k_dis_max, nu, c_star
+      integer  :: isw_size                                                                 ! T53
+      real(rk) :: v_A, e_A, alpha_A, k_f, r_eps                                            ! T53
    contains
       procedure :: initialize => aggregation_initialize
       procedure :: do         => aggregation_do
@@ -83,6 +99,27 @@ contains
       call self%get_parameter(self%c_star, 'c_star', 'mg C/m^3', 'fixed carbon of the collision term (0 = the actual single-cell carbon)', &
                               default=0.0_rk, minimum=0.0_rk)
 
+      !---> jsasaki 2026-12-07: T53 aggregate size (see the header)
+      call self%get_parameter(self%isw_size, 'isw_size', '', 'aggregate number and size: scavenging, aggregate coagulation, &
+                              &fragmentation (0: off (former), 1: on)', default=0, minimum=0, maximum=1)
+      call self%get_parameter(self%v_A, 'v_A', 'm^3/m^3 per mg C/m^3', 'aggregate volume fraction per unit of aggregate carbon &
+                              &at the reference size', default=0.0_rk, minimum=0.0_rk)
+      call self%get_parameter(self%e_A, 'e_A', '-', 'exponent of the aggregate volume on r (3/D - 1)', default=0.5_rk, &
+                              minimum=0.0_rk)
+      call self%get_parameter(self%alpha_A, 'alpha_A', '-', 'collision efficiency of the aggregate collisions', &
+                              default=self%alpha_c, minimum=0.0_rk)
+      call self%get_parameter(self%k_f, 'k_f', '1/d', 'fragmentation rate at the reference shear gamma_b', default=0.0_rk, &
+                              minimum=0.0_rk)
+      call self%get_parameter(self%r_eps, 'r_eps', 'mg C/m^3', 'offset of the mean-size ratio (as wsize_eps of the receiver)', &
+                              default=1.0e-3_rk, minimum=1.0e-12_rk)
+      if (self%isw_size == 1) then
+         call self%register_state_dependency(self%id_number, 'number', 'mg C/m^3', 'aggregate number (receiver N)')
+         call self%register_diagnostic_variable(self%id_k_sc, 'k_sc', '1/d', 'single cells scavenged by aggregates, specific rate')
+         call self%register_diagnostic_variable(self%id_k_aa, 'k_aa', '1/d', 'aggregate-aggregate coagulation, specific number loss')
+         call self%register_diagnostic_variable(self%id_r_agg, 'r_agg', '-', 'mean aggregate carbon over the reference')
+      end if
+      !<--- jsasaki 2026-12-07
+
       do i = 1, self%ntarget
          write (idx, '(i0)') i
          call self%register_state_dependency(self%id_donor(i), 'donor'//trim(idx), '', 'single-cell constituent '//trim(idx))
@@ -111,6 +148,7 @@ contains
       _DECLARE_ARGUMENTS_DO_
 
       real(rk) :: sqrt_eps, eps, gamma_c, gamma2_b, c1, c1a, cuse, phi1, q, k_coll, k_lin, k_agg, k_dis, x1, x2, tot
+      real(rk) :: nagg, r, phiA, k_sc, k_aa, k_frag                                        ! T53
       integer  :: i
 
       _LOOP_BEGIN_
@@ -137,6 +175,22 @@ contains
          k_lin = self%k0/sec_per_day                  ! s-1
          k_agg = k_lin + k_coll
          k_dis = min(self%k_d/sec_per_day*gamma2_b/(self%gamma_b*self%gamma_b), self%k_dis_max/sec_per_day)
+         !---> jsasaki 2026-12-07: T53 scavenging, aggregate coagulation and fragmentation
+         if (self%isw_size == 1) then
+            _GET_(self%id_number, nagg)
+            r = max(1.0_rk, (max(0.0_rk, c1a) + self%r_eps)/(max(0.0_rk, nagg) + self%r_eps))
+            phiA = self%v_A*max(0.0_rk, c1a)*r**self%e_A
+            k_sc = (8.0_rk/pi_agg)*self%alpha_A*gamma_c*phiA        ! s-1
+            k_aa = 0.5_rk*k_sc                                       ! s-1, number loss per aggregate
+            k_frag = min(self%k_f/sec_per_day*gamma2_b/(self%gamma_b*self%gamma_b), self%k_dis_max/sec_per_day)
+            _SET_ODE_(self%id_number, ((k_lin + k_coll)*max(0.0_rk, c1) - k_aa*max(0.0_rk, nagg) - k_dis*max(0.0_rk, nagg) &
+                                      + k_frag*max(0.0_rk, c1a - nagg))*sec_per_day)
+            k_agg = k_agg + k_sc
+            _SET_DIAGNOSTIC_(self%id_k_sc, k_sc*sec_per_day)
+            _SET_DIAGNOSTIC_(self%id_k_aa, k_aa*sec_per_day)
+            _SET_DIAGNOSTIC_(self%id_r_agg, r)
+         end if
+         !<--- jsasaki 2026-12-07
 
          do i = 1, self%ntarget
             _GET_(self%id_donor(i), x1)

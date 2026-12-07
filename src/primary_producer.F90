@@ -112,6 +112,15 @@ module ersem_primary_producer
       ! jsasaki 2026-11-28: aggregation_sinking.md 4.3, 5.1: 1 = zero-stock-safe producer for the aggregate pool P1A (no background
       ! carbon, empty-stock ratios guarded so that an empty pool has exactly zero biological sources); 0 (default) = former behaviour
       integer :: isw_agg_pool
+      !---> jsasaki 2026-12-07: TB-FVCOM box-ersem T53 (docs/aggregate_size_t53.md): size-dependent sinking of the aggregate
+      ! pool. isw_wsize = 1 (only with isw_agg_pool = 1) adds the state N, the aggregate number in units of the carbon of one
+      ! reference aggregate (mg C/m^3); r = (c + wsize_eps)/(N + wsize_eps) >= 1 is the mean aggregate carbon over the
+      ! reference, and the sinking velocity is rm * r**wsize_b (Stokes with a fractal aggregate), capped at wsize_max; N sinks
+      ! and deposits at the same velocity (removed at the bed, no target). 0 (default) = former behaviour, no N.
+      integer  :: isw_wsize
+      real(rk) :: wsize_b, wsize_max, wsize_eps
+      type (type_state_variable_id)      :: id_nagg
+      !<--- jsasaki 2026-12-07
 
    contains
 
@@ -120,6 +129,7 @@ module ersem_primary_producer
       procedure :: do
       procedure :: get_vertical_movement
       procedure :: get_sinking_rate
+      procedure :: do_bottom => pp_do_bottom   ! jsasaki 2026-12-07: T53: adds the deposition of N (isw_wsize = 1)
 
    end type type_ersem_primary_producer
 
@@ -171,14 +181,16 @@ contains
       call self%get_parameter(self%Tref,  'Tref', 'degrees_Celsius', &
          'reference temperature for Q10 function', default=20.0_rk)
       ! jsasaki 2026-11-22: box-ersem ERSEM issue 1: option 3 (Rosso et al. 1993 CTMI, valid for Topt > (Tmin+Tmax)/2); 1 and 2 unchanged
+      ! jsasaki 2026-12-07: TB-FVCOM box-ersem T53: option 4 = no temperature control (factor 1 for growth and rest respiration;
+      ! the winter hypothesis that the producer is not limited by temperature); 1-3 unchanged
       call self%get_parameter(self%iswTemp,'iswTemp','',          'temperature response (1: Q10 with high-T suppression, 2: cubic cardinal temperature model, &
-                              &3: Rosso CTMI)', default=1,minimum=1,maximum=3)
+                              &3: Rosso CTMI, 4: none (factor 1))', default=1,minimum=1,maximum=4)
       call self%get_parameter(self%Tmin,  'Tmin', 'degrees_Celsius','minimum temperature for growth (CTMI only)',default=0.0_rk)
       call self%get_parameter(self%Topt,  'Topt', 'degrees_Celsius','optimal temperature for growth (CTMI only)',default=20.0_rk)
       call self%get_parameter(self%Tmax,  'Tmax', 'degrees_Celsius','maximum temperature for growth (CTMI only)',default=35.0_rk)
       ! Validate CTMI cardinal temperature ordering and precompute polynomial coefficients
       ! jsasaki 2026-11-22: box-ersem ERSEM issue 1: the ordering checks apply to options 2 and 3
-      if (self%iswTemp >= 2) then
+      if (self%iswTemp == 2 .or. self%iswTemp == 3) then   ! jsasaki 2026-12-07: T53: not for option 4
          if (self%Tmin >= self%Topt) &
             call self%fatal_error('initialize', 'CTMI requires Tmin < Topt')
          if (self%Topt >= self%Tmax) &
@@ -260,6 +272,19 @@ contains
            default=0, minimum=0, maximum=1)
       if (self%isw_agg_pool == 1) c0 = 0.0_rk
       !<--- jsasaki 2026-11-28
+      !---> jsasaki 2026-12-07: T53 size-dependent aggregate sinking (see the type)
+      call self%get_parameter(self%isw_wsize, 'isw_wsize', '', &
+           'size-dependent sinking of the aggregate pool with the aggregate number N (0: off (former), 1: on)', &
+           default=0, minimum=0, maximum=1)
+      if (self%isw_wsize == 1 .and. self%isw_agg_pool /= 1) &
+         call self%fatal_error('initialize', 'isw_wsize = 1 requires isw_agg_pool = 1')
+      call self%get_parameter(self%wsize_b, 'wsize_b', '-', 'exponent of the sinking velocity on the mean aggregate carbon', &
+           default=0.5_rk, minimum=0.0_rk)
+      call self%get_parameter(self%wsize_max, 'wsize_max', 'm/d', 'upper cap of the size-dependent sinking velocity', &
+           default=100.0_rk, minimum=0.0_rk)
+      call self%get_parameter(self%wsize_eps, 'wsize_eps', 'mg C/m^3', 'offset of the mean-size ratio (empty pool: r = 1)', &
+           default=1.0e-3_rk, minimum=1.0e-12_rk)
+      !<--- jsasaki 2026-12-07
       call self%get_parameter(self%calcify,'calcify','',        'calcify',                         default=.false.)
       call self%get_parameter(self%rm,     'rm',     'm/d',     'background sinking velocity',     default=0.0_rk)
       call self%get_parameter(self%resm,   'resm',   'm/d',     'maximum nutrient-limitation-induced sinking velocity', default=0.0_rk)
@@ -305,6 +330,12 @@ contains
       call self%add_constituent('chl',3.e-6_rk, c0*self%phim)
       if (self%use_Si) call self%add_constituent('s',1.e-6_rk,c0*self%qsc)
       self%rm = rm  ! jsasaki 2026-12-01: Restore the rate for runtime sinking and deposition.
+      !---> jsasaki 2026-12-07: T53: the aggregate number (movement set at run time, as for the constituents)
+      if (self%isw_wsize == 1) then
+         call self%register_state_variable(self%id_nagg, 'N', 'mg C/m^3', &
+              'aggregate number in units of the reference aggregate carbon', 0.0_rk, minimum=0.0_rk)
+      end if
+      !<--- jsasaki 2026-12-07
 
       ! Register links to external nutrient pools.
       call self%register_state_dependency(self%id_N1p,'N1p','mmol P/m^3','phosphate')
@@ -618,6 +649,8 @@ contains
             end if
          !---> jsasaki 2026-11-22: box-ersem ERSEM issue 1: Rosso et al. (1993) CTMI, f(Tmin) = f(Tmax) = 0, f(Topt) = 1,
          ! positive on (Tmin, Tmax) for Topt > (Tmin + Tmax)/2 (checked in initialize); min() only absorbs round-off
+         else if (self%iswTemp == 4) then
+            et = 1.0_rk   ! jsasaki 2026-12-07: T53: no temperature control
          else
             if (ETW <= self%Tmin .or. ETW >= self%Tmax) then
                et = 0.0_rk
@@ -1043,6 +1076,17 @@ contains
 
       ! Sedimentation and resting stages.....................................
       SD = self%resm * MAX(0._rk, self%esni - iNI) + self%rm
+      !---> jsasaki 2026-12-07: T53: size-dependent sinking of the aggregate pool, rm * r**b capped at wsize_max
+      if (self%isw_wsize == 1) then
+         block
+            real(rk) :: craw, nagg, r
+            _GET_(self%id_c,craw)
+            _GET_(self%id_nagg,nagg)
+            r = max(1.0_rk, (max(0.0_rk,craw) + self%wsize_eps)/(max(0.0_rk,nagg) + self%wsize_eps))
+            SD = SD + max(0.0_rk, min(self%rm*r**self%wsize_b, self%wsize_max) - self%rm)
+         end block
+      end if
+      !<--- jsasaki 2026-12-07
    end function
 
    subroutine get_vertical_movement(self,_ARGUMENTS_GET_VERTICAL_MOVEMENT_)
@@ -1061,9 +1105,30 @@ contains
          if (self%use_Si) _SET_VERTICAL_MOVEMENT_(self%id_s,SD)
          _SET_VERTICAL_MOVEMENT_(self%id_chl,SD)
          if (use_iron) _SET_VERTICAL_MOVEMENT_(self%id_f,SD)
+         if (self%isw_wsize == 1) _SET_VERTICAL_MOVEMENT_(self%id_nagg,SD)   ! jsasaki 2026-12-07: T53
 
       _LOOP_END_
 
    end subroutine get_vertical_movement
+
+   !---> jsasaki 2026-12-07: T53: the pelagic deposition, plus the removal of the aggregate number N at the bed at the same
+   ! deposition rate as the carbon (pelagic_base do_bottom: sinking velocity mediated by the bed stress); N has no target
+   subroutine pp_do_bottom(self,_ARGUMENTS_DO_BOTTOM_)
+      class (type_ersem_primary_producer), intent(in) :: self
+      _DECLARE_ARGUMENTS_DO_BOTTOM_
+
+      real(rk) :: w, tbed, density, nagg
+
+      call self%type_ersem_pelagic_base%do_bottom(_ARGUMENTS_DO_BOTTOM_)
+      if (self%isw_wsize /= 1 .or. self%ndeposition == 0) return
+      _HORIZONTAL_LOOP_BEGIN_
+         w = max(0._rk, get_sinking_rate(self,_ARGUMENTS_LOCAL_))
+         _GET_HORIZONTAL_(self%id_bedstress,tbed)
+         _GET_(self%id_dens,density)
+         _GET_(self%id_nagg,nagg)
+         _SET_BOTTOM_EXCHANGE_(self%id_nagg, -w*max(0._rk, 1._rk - tbed/density/self%tdep)*nagg)
+      _HORIZONTAL_LOOP_END_
+   end subroutine pp_do_bottom
+   !<--- jsasaki 2026-12-07
 
 end module
