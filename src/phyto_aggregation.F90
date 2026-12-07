@@ -33,6 +33,10 @@
 !              - (1/2) (8/pi) alpha_A gamma_c phiA N                  aggregate-aggregate coagulation
 !              - k_dis N + k_frag max(0, C_A - N)                     break-up to cells (r kept), fragmentation (r -> 1)
 !   k_frag   = min(k_f gamma2_b / gamma_b^2, k_dis_max)
+! Differential settling (E_ds > 0; wind-independent): the aggregates (diameter d_A = d_ref r**(1/D), D = 3/(1 + e_A),
+! velocity w_A = min(w_ref r**w_b, w_max), the receiver's law: give the same rm, wsize_b, wsize_max) sweep the slow
+! single cells:  k_ds = E_ds (pi/4) d_A^2 w_A n_A = 1.5 E_ds phiA w_A / d_A; the aggregates among themselves lose
+! number at k_ds/2 (a polydisperse population). k_ds joins k_sc.
 ! k_sc joins k_agg in the transfer of every constituent. The growing r raises the sinking velocity of the receiver
 ! (primary_producer). isw_size = 0 (default): none of this, the former module.
 !
@@ -62,6 +66,7 @@ module ersem_phyto_aggregation
       real(rk) :: alpha_c, v_C, k0, k_d, gamma_b, k_dis_max, nu, c_star
       integer  :: isw_size                                                                 ! T53
       real(rk) :: v_A, e_A, alpha_A, k_f, r_eps                                            ! T53
+      real(rk) :: E_ds, d_ref, w_ref, w_b, w_max                                           ! T53 differential settling
    contains
       procedure :: initialize => aggregation_initialize
       procedure :: do         => aggregation_do
@@ -112,6 +117,16 @@ contains
                               minimum=0.0_rk)
       call self%get_parameter(self%r_eps, 'r_eps', 'mg C/m^3', 'offset of the mean-size ratio (as wsize_eps of the receiver)', &
                               default=1.0e-3_rk, minimum=1.0e-12_rk)
+      call self%get_parameter(self%E_ds, 'E_ds', '-', 'differential-settling collision efficiency (0: none)', default=0.0_rk, &
+                              minimum=0.0_rk)
+      call self%get_parameter(self%d_ref, 'd_ref', 'm', 'diameter of the reference aggregate', default=1.0e-4_rk, &
+                              minimum=1.0e-7_rk)
+      call self%get_parameter(self%w_ref, 'w_ref', 'm/d', 'sinking velocity of the reference aggregate (receiver rm)', &
+                              default=8.42_rk, minimum=0.0_rk)
+      call self%get_parameter(self%w_b, 'w_b', '-', 'exponent of the sinking velocity on r (receiver wsize_b)', &
+                              default=0.5_rk, minimum=0.0_rk)
+      call self%get_parameter(self%w_max, 'w_max', 'm/d', 'cap of the sinking velocity (receiver wsize_max)', &
+                              default=100.0_rk, minimum=0.0_rk)
       if (self%isw_size == 1) then
          call self%register_state_dependency(self%id_number, 'number', 'mg C/m^3', 'aggregate number (receiver N)')
          call self%register_diagnostic_variable(self%id_k_sc, 'k_sc', '1/d', 'single cells scavenged by aggregates, specific rate')
@@ -148,7 +163,7 @@ contains
       _DECLARE_ARGUMENTS_DO_
 
       real(rk) :: sqrt_eps, eps, gamma_c, gamma2_b, c1, c1a, cuse, phi1, q, k_coll, k_lin, k_agg, k_dis, x1, x2, tot
-      real(rk) :: nagg, r, phiA, k_sc, k_aa, k_frag                                        ! T53
+      real(rk) :: nagg, r, phiA, k_sc, k_aa, k_frag, k_ds, d_A, w_A                        ! T53
       integer  :: i
 
       _LOOP_BEGIN_
@@ -181,6 +196,13 @@ contains
             r = max(1.0_rk, (max(0.0_rk, c1a) + self%r_eps)/(max(0.0_rk, nagg) + self%r_eps))
             phiA = self%v_A*max(0.0_rk, c1a)*r**self%e_A
             k_sc = (8.0_rk/pi_agg)*self%alpha_A*gamma_c*phiA        ! s-1
+            k_ds = 0.0_rk
+            if (self%E_ds > 0.0_rk) then
+               d_A = self%d_ref*r**((1.0_rk + self%e_A)/3.0_rk)
+               w_A = min(self%w_ref*r**self%w_b, self%w_max)/sec_per_day   ! m s-1
+               k_ds = 1.5_rk*self%E_ds*phiA*w_A/d_A                         ! s-1
+            end if
+            k_sc = k_sc + k_ds
             k_aa = 0.5_rk*k_sc                                       ! s-1, number loss per aggregate
             k_frag = min(self%k_f/sec_per_day*gamma2_b/(self%gamma_b*self%gamma_b), self%k_dis_max/sec_per_day)
             _SET_ODE_(self%id_number, ((k_lin + k_coll)*max(0.0_rk, c1) - k_aa*max(0.0_rk, nagg) - k_dis*max(0.0_rk, nagg) &
