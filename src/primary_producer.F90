@@ -130,7 +130,11 @@ module ersem_primary_producer
       ! relaxes with the time scale dd_tau towards S = Chl**dd_n/(Chl**dd_n + dd_K**dd_n) of the producer's own
       ! chlorophyll; the extra lysis m_dd*H (1/d) joins the stress lysis sdo (same products). The lag lets the loss
       ! stay off during the rise and persist after the peak. m_dd = 0 (default) = former behaviour, no H.
-      real(rk) :: m_dd, dd_K, dd_n, dd_tau
+      ! dd_mode 2 (epidemic; 2026-12-09, the relaxation form only plateaus at dd_K in the 2019 tests): H is an infection
+      ! level that grows on a dense host and decays slowly, dH/dt = dd_g*S*(H + dd_h0)*(1 - H) - dd_d*H, so the loss
+      ! keeps rising after the peak and persists while the host falls (dd_h0: seed of the infection).
+      integer  :: dd_mode
+      real(rk) :: m_dd, dd_K, dd_n, dd_tau, dd_g, dd_d, dd_h0
       type (type_state_variable_id)      :: id_hdd
       type (type_diagnostic_variable_id) :: id_dd_loss
       !<--- jsasaki 2026-12-09
@@ -312,8 +316,18 @@ contains
               minimum=1.0e-6_rk)
          call self%get_parameter(self%dd_n, 'dd_n', '-', 'exponent of the density signal', default=4.0_rk, &
               minimum=1.0_rk, maximum=10.0_rk)
-         call self%get_parameter(self%dd_tau, 'dd_tau', 'd', 'response time of the lysis to the density signal', &
-              minimum=1.0e-3_rk)
+         call self%get_parameter(self%dd_mode, 'dd_mode', '', 'H dynamics [1: relaxation over dd_tau, 2: epidemic]', &
+              default=1, minimum=1, maximum=2)
+         if (self%dd_mode == 1) then
+            call self%get_parameter(self%dd_tau, 'dd_tau', 'd', 'response time of the lysis to the density signal', &
+                 minimum=1.0e-3_rk)
+         else
+            call self%get_parameter(self%dd_g, 'dd_g', '1/d', 'growth rate of the infection on a dense host', &
+                 minimum=0.0_rk)
+            call self%get_parameter(self%dd_d, 'dd_d', '1/d', 'decay rate of the infection', minimum=0.0_rk)
+            call self%get_parameter(self%dd_h0, 'dd_h0', '-', 'seed of the infection', default=1.0e-3_rk, &
+                 minimum=0.0_rk, maximum=1.0_rk)
+         end if
          call self%register_state_variable(self%id_hdd, 'H', '-', 'delayed density signal of the lysis', 0.0_rk, &
               minimum=0.0_rk, maximum=1.0_rk)
          call self%register_diagnostic_variable(self%id_dd_loss, 'dd_loss', 'mg C/m^3/d', &
@@ -803,7 +817,12 @@ contains
             _GET_(self%id_hdd,hdd)
             sdd = max(ChlP, 0.0_rk)**self%dd_n
             sdd = sdd/(sdd + self%dd_K**self%dd_n)
-            _SET_ODE_(self%id_hdd,(sdd - hdd)/self%dd_tau)
+            if (self%dd_mode == 1) then
+               _SET_ODE_(self%id_hdd,(sdd - hdd)/self%dd_tau)
+            else
+               hdd = min(max(hdd, 0.0_rk), 1.0_rk)
+               _SET_ODE_(self%id_hdd,self%dd_g*sdd*(hdd + self%dd_h0)*(1.0_rk - hdd) - self%dd_d*hdd)
+            end if
             sdd = self%m_dd*min(max(hdd, 0.0_rk), 1.0_rk)
             sdo = sdo + sdd
             _SET_DIAGNOSTIC_(self%id_dd_loss,sdd*cP)
