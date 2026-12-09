@@ -125,6 +125,15 @@ module ersem_primary_producer
       real(rk) :: m_agg, pe_mort
       type (type_state_variable_id)      :: id_nagg
       !<--- jsasaki 2026-12-07
+      !---> jsasaki 2026-12-09: TB-FVCOM box-ersem T53 (docs/aggregate_size_t53.md, 2019 switched-loss experiments):
+      ! delayed density-dependent lysis (virus or parasite response to a dense bloom). The state H (dimensionless, 0..1)
+      ! relaxes with the time scale dd_tau towards S = Chl**dd_n/(Chl**dd_n + dd_K**dd_n) of the producer's own
+      ! chlorophyll; the extra lysis m_dd*H (1/d) joins the stress lysis sdo (same products). The lag lets the loss
+      ! stay off during the rise and persist after the peak. m_dd = 0 (default) = former behaviour, no H.
+      real(rk) :: m_dd, dd_K, dd_n, dd_tau
+      type (type_state_variable_id)      :: id_hdd
+      type (type_diagnostic_variable_id) :: id_dd_loss
+      !<--- jsasaki 2026-12-09
 
    contains
 
@@ -295,6 +304,22 @@ contains
       call self%get_parameter(self%wsize_eps, 'wsize_eps', 'mg C/m^3', 'offset of the mean-size ratio (empty pool: r = 1)', &
            default=1.0e-3_rk, minimum=1.0e-12_rk)
       !<--- jsasaki 2026-12-07
+      !---> jsasaki 2026-12-09: T53: delayed density-dependent lysis
+      call self%get_parameter(self%m_dd, 'm_dd', '1/d', 'maximum delayed density-dependent lysis (0: none)', &
+           default=0.0_rk, minimum=0.0_rk)
+      if (self%m_dd > 0.0_rk) then
+         call self%get_parameter(self%dd_K, 'dd_K', 'mg Chl/m^3', 'chlorophyll at half of the density signal', &
+              minimum=1.0e-6_rk)
+         call self%get_parameter(self%dd_n, 'dd_n', '-', 'exponent of the density signal', default=4.0_rk, &
+              minimum=1.0_rk, maximum=10.0_rk)
+         call self%get_parameter(self%dd_tau, 'dd_tau', 'd', 'response time of the lysis to the density signal', &
+              minimum=1.0e-3_rk)
+         call self%register_state_variable(self%id_hdd, 'H', '-', 'delayed density signal of the lysis', 0.0_rk, &
+              minimum=0.0_rk, maximum=1.0_rk)
+         call self%register_diagnostic_variable(self%id_dd_loss, 'dd_loss', 'mg C/m^3/d', &
+              'carbon loss by delayed density-dependent lysis')
+      end if
+      !<--- jsasaki 2026-12-09
       call self%get_parameter(self%calcify,'calcify','',        'calcify',                         default=.false.)
       call self%get_parameter(self%rm,     'rm',     'm/d',     'background sinking velocity',     default=0.0_rk)
       call self%get_parameter(self%resm,   'resm',   'm/d',     'maximum nutrient-limitation-induced sinking velocity', default=0.0_rk)
@@ -553,6 +578,7 @@ contains
       real(rk) :: pco2a3,cenh
       real(rk) :: RainR, t
       real(rk) :: cden   ! jsasaki 2026-11-28: aggregation_sinking.md 5.1
+      real(rk) :: hdd, sdd   ! jsasaki 2026-12-09: T53: delayed density-dependent lysis
 
       real(rk),parameter :: onedayX = 1.0_rk
 
@@ -771,6 +797,18 @@ contains
             _SET_DIAGNOSTIC_(self%id_o2lim_loss,u_o2*(srsT + self%o2lim_sdm)*cP)
          end if
          !<--- jsasaki 2026-11-22
+
+         !---> jsasaki 2026-12-09: T53: delayed density-dependent lysis, added to the stress lysis (same products)
+         if (self%m_dd > 0.0_rk) then
+            _GET_(self%id_hdd,hdd)
+            sdd = max(ChlP, 0.0_rk)**self%dd_n
+            sdd = sdd/(sdd + self%dd_K**self%dd_n)
+            _SET_ODE_(self%id_hdd,(sdd - hdd)/self%dd_tau)
+            sdd = self%m_dd*min(max(hdd, 0.0_rk), 1.0_rk)
+            sdo = sdo + sdd
+            _SET_DIAGNOSTIC_(self%id_dd_loss,sdd*cP)
+         end if
+         !<--- jsasaki 2026-12-09
 
          ! Fraction of lysis flux that is particulate (remainder is dissolved)
          pe_RP = MIN(self%qplc/(qpc+ZeroX), self%qnlc/(qnc+ZeroX), 1.0_rk)
