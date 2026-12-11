@@ -54,6 +54,7 @@ module ersem_bacteria_docdyn
       !---> jsasaki 2026-11-26: rev53 B1 (part B, design_b 2.2): O2-law mask (bit 1 T temperature law, 2 U uptake limiter after the substrate cap, 4 Y yield, 8 R rest respiration and withheld maintenance), default 0
       integer  :: o2law_mask
       real(rk) :: o2law_K, o2law_n
+      integer  :: isw_sR1_temp   ! jsasaki 2026-12-11: 1 = the DOM turn-over cap sR1 follows the B1 temperature factor (default 0 = off)
       type (type_diagnostic_variable_id) :: id_o2law_bits, id_o2law_F, id_o2law_rest_unl, id_o2law_T, id_o2law_withheld
       !<--- jsasaki 2026-11-26
 
@@ -101,6 +102,10 @@ contains
       call self%get_parameter(self%puB1oX,  'puo',     '-',          'efficiency at low oxygen levels')
       call self%get_parameter(self%srsB1X,  'srs',     '1/d',        'specific rest respiration at reference temperature')
       call self%get_parameter(self%sR1B1X,  'sR1',     '1/d',        'maximum turn-over rate of DOM', default=1.0_rk)
+      ! jsasaki 2026-12-11: box-ersem T57 (docs/spring_t57.md §11-12): with 1, sutB1 = sR1 x etB1, so the DOM turn-over in the
+      ! substrate-limited branch follows temperature (measured Q10 about 2.2, Kubo et al. 2015); 0 keeps the original constant cap
+      call self%get_parameter(self%isw_sR1_temp, 'isw_sR1_temp', '-', &
+         'DOM turn-over cap sR1 scaled by the bacterial temperature factor (0: off, 1: on)', default=0, minimum=0, maximum=1)
       call self%get_parameter(self%qpB1cX,  'qpc',     'mmol P/mg C','maximum phosphorus to carbon ratio')
       call self%get_parameter(self%qnB1cX,  'qnc',     'mmol N/mg C','maximum nitrogen to carbon ratio')
       call self%get_parameter(self%urB1_O2X,'ur_O2',   'mmol O_2/mg C','oxygen consumed per carbon respired')
@@ -364,6 +369,7 @@ contains
 !..Total amount of substrate available
 
          sutB1 = self%sR1B1X  ! DOM-specific uptake rate
+         if (self%isw_sR1_temp == 1) sutB1 = self%sR1B1X*max(etB1, 1.0e-6_rk)   ! jsasaki 2026-12-11: T57 temperature-dependent cap
          ! rutB1 = sutB1*R1cP(I)
 
 !..Potential uptake :
@@ -666,6 +672,7 @@ contains
 !..Total amount of substrate available
 
          sutB1 = self%sR1B1X  ! DOM-specific uptake rate
+         if (self%isw_sR1_temp == 1) sutB1 = self%sR1B1X*max(etB1, 1.0e-6_rk)   ! jsasaki 2026-12-11: T57 temperature-dependent cap
          ! rutB1 = sutB1*R1cP(I)
 
 !..Potential uptake :
