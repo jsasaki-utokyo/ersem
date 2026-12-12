@@ -35,6 +35,7 @@ module ersem_model_library
    use ersem_benthic_cao
    use ersem_seagrass
    use ersem_fluff
+   use ersem_phyto_bed   ! jsasaki 2026-12-12: live phytoplankton on the bed
    use ersem_zenith_angle
    use ersem_sulfur_cycle
    use ersem_benthic_sulfur_cycle
@@ -101,6 +102,7 @@ contains
          case ('benthic_cao');                             allocate(type_ersem_benthic_cao::model)
          case ('seagrass');                                allocate(type_ersem_seagrass::model)
          case ('fluff');                                   allocate(type_ersem_fluff::model)
+         case ('phyto_bed');                               allocate(type_ersem_phyto_bed::model)   ! jsasaki 2026-12-12
          case ('zenith_angle');                            allocate(type_ersem_zenith_angle::model)
          case ('sulfur_cycle');                            allocate(type_ersem_sulfur_cycle::model)
          case ('benthic_sulfur_cycle');                    allocate(type_ersem_benthic_sulfur_cycle::model)
