@@ -95,12 +95,13 @@ def budget(f, zoo):
 
 
 def check_routes(f, d, dom):
-    for x, sink in zip("np", ("N4n/c", "N1p/c")):
+    for x, sink in zip("cnp", ("O3c/c", "N4n/c", "N1p/c")):
         dissolved = d["fZIRD"+x]
-        fraction = 0.25 if dom else 1.
+        fraction = 0.25 if x == "c" or dom else 1.
+        inorganic = d["fZIO3c"]/12.011 if x == "c" else d["fZINI"+x]
         for key, expected in [("R1/"+x, dissolved*fraction),
                               ("R2/"+x, dissolved*(1.-fraction)),
-                              ("R6/"+x, d["fZIRP"+x]), (sink, d["fZINI"+x])]:
+                              ("R6/"+x, d["fZIRP"+x]), (sink, inorganic)]:
             assert f.get(key, 0.)*DAY == pytest.approx(expected, rel=2e-14, abs=0.), key
 
 
@@ -214,11 +215,22 @@ def test_winter_unchanged(tmp_path):
 
 
 @BOTH
-@pytest.mark.parametrize("x", ["n", "p"])
+@pytest.mark.parametrize("x", ["c", "n", "p"])
 def test_wrong_recipient(tmp_path, zoo, x):
     f, d = rates(cell(tmp_path, zoo, swap=x), zoo)
     budget(f, zoo)
     with pytest.raises(AssertionError, match="R1/"+x):
+        check_routes(f, d, 1)
+
+
+def test_missing_excess_carbon(tmp_path):
+    f, d = rates(cell(tmp_path, "Z4", stock=EMPTY, food=POOR), "Z4")
+    check_routes(f, d, 1)
+    # Inject the legacy diagnostic, which omits the quota adjustment credited to R6.
+    _, legacy = rates(cell(tmp_path, "Z4", switch=0, stock=EMPTY, food=POOR), "Z4")
+    d["fZIRPc"] = legacy["fZIRPc"]
+    budget(f, "Z4")
+    with pytest.raises(AssertionError, match="R6/c"):
         check_routes(f, d, 1)
 
 

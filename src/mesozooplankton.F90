@@ -631,6 +631,8 @@ contains
                limited_c = min(SZIc, SZIp/self%qpc, SZIn/self%qnc)
                excess_c = SZIc - limited_c
                SZIc = limited_c
+               ! Include both particulate carbon credits in the feeding diagnostic.
+               fZIRPc = fZIRPc + excess_c
             else
                excess_c = max(max(SZIc - SZIp/self%qpc,SZIc - SZIn/self%qnc),0._rk)
                SZIc = SZIc - excess_c
