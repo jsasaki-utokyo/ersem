@@ -36,7 +36,7 @@ module ersem_phyto_bed
       integer :: ntarget
       real(rk) :: m_b, q10_b, Tref_b
       ! resuspension into the phytoplankton type
-      type (type_model_id) :: id_P
+      type (type_model_id) :: id_ptype
       type (type_state_variable_id) :: id_Pc, id_Pn, id_Pp, id_Ps, id_Pf, id_Pchl
       type (type_horizontal_dependency_id) :: id_tau, id_exc
       type (type_dependency_id) :: id_T
@@ -123,7 +123,7 @@ contains
          else
             call self%register_dependency(self%id_exc, type_horizontal_standard_variable(name='box_bed_stress_excess', units='Pa'))
          end if
-         call self%register_model_dependency(self%id_P, 'P')
+         call self%register_model_dependency(self%id_ptype, 'P')
          call add_return(self%id_Pc, 'c', 'mg C', .true.)
          call add_return(self%id_Pn, 'n', 'mmol N', self%has_n)
          call add_return(self%id_Pp, 'p', 'mmol P', self%has_p)
@@ -155,7 +155,7 @@ contains
          logical,                       intent(in)            :: present_
          if (.not. present_) return
          call self%register_state_dependency(id, 'P'//e, units//'/m^3', 'phytoplankton type receiving the resuspended '//e)
-         call self%request_coupling_to_model(id, self%id_P, e)
+         call self%request_coupling_to_model(id, self%id_ptype, e)
       end subroutine
 
    end subroutine initialize
