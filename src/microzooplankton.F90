@@ -39,7 +39,7 @@ module ersem_microzooplankton
       type (type_diagnostic_variable_id) :: id_ledger_pexc_N1p, id_ledger_pexc_TA
       type (type_diagnostic_variable_id) :: id_ledger_nexc_N4n, id_ledger_nexc_TA
       ! Parameters
-      integer  :: nprey
+      integer  :: nprey, isw_egest_quota
       real(rk) :: qpc,qnc,stempn,stempp
       real(rk) :: q10,chro,minfood,chuc,pu_ea
       real(rk),allocatable :: suprey(:)
@@ -90,6 +90,8 @@ contains
       call self%get_parameter(self%sum,    'sum',    '1/d',        'maximum specific uptake at reference temperature')
       call self%get_parameter(self%pu,     'pu',     '-',          'assimilation efficiency')
       call self%get_parameter(self%pu_ea,  'pu_ea',  '-',          'fraction of unassimilated prey that is excreted (not respired)')
+      call self%get_parameter(self%isw_egest_quota, 'isw_egest_quota', '-', &
+         'limit feeding losses of N and P to intake', default=0, minimum=0, maximum=1)
       call self%get_parameter(self%pe_R1,  'pe_R1',  '-',          'dissolved fraction of excreted/dying matter')
       call self%get_parameter(self%srs,    'srs',    '1/d',        'specific rest respiration at reference temperature')
       call self%get_parameter(self%sd,     'sd',     '1/d',        'basal mortality')
@@ -293,6 +295,7 @@ contains
       real(rk) :: rrs,rra
       real(rk) :: fZIO3c
       real(rk) :: ret,fZIRDc,fZIRPc
+      real(rk) :: ingested_p,ingested_n
       real(rk) :: fZIRIp,fZIRDp,fZIRPp
       real(rk) :: fZIRIn,fZIRDn,fZIRPn
       real(rk) :: qpc,qnc,fZIN1p,fZINIn
@@ -328,9 +331,14 @@ contains
          preycP = preycP*CMass
 
          ! Phosphorus to carbon ratio and nitrogen to carbon ratio.
-         ! Note: these are protected against division by zero because c includes the background concentration.
-         qpc = p/c
-         qnc = n/c
+         ! With no biomass or background there is no feeding and no quota demand.
+         if (self%isw_egest_quota == 1 .and. c == 0._rk) then
+            qpc = 0._rk
+            qnc = 0._rk
+         else
+            qpc = p/c
+            qnc = n/c
+         end if
 
          ! Temperature effect:
          et = max(0.0_rk,self%q10**((ETW-self%Tref)/10._rk) - self%q10**((ETW-32._rk)/3._rk))
@@ -437,7 +445,12 @@ contains
          end if
 
          ! Source equation for carbon in biomass.
-         _SET_ODE_(self%id_c,rug - fZIRPc - fZIRDc - fZIO3c)
+         if (self%isw_egest_quota == 1) then
+            ! Avoid cancellation of the split returns at zero assimilation.
+            _SET_ODE_(self%id_c,self%pu*rug - rd - rrs)
+         else
+            _SET_ODE_(self%id_c,rug - fZIRPc - fZIRDc - fZIO3c)
+         end if
 
          ! Carbon flux to labile dissolved, refractory dissolved, and particulate organic matter.
          _SET_ODE_(self%id_R1c, + fZIRDc * self%R1R2)
@@ -466,8 +479,15 @@ contains
          ! Phosphorus
          ! -------------------------------
 
+         ! Cap only gut returns. Mortality draws on tracked biomass.
+         ! Debit the unsplit total to avoid roundoff when egestion equals intake.
          ! Phosphorus loss to dissolved and particulate organic matter.
-         fZIRIp = ret*qpc + sd*pP
+         if (self%isw_egest_quota == 1) then
+            ingested_p = sum(sprey*preypP)
+            fZIRIp = min(ret*qpc, ingested_p) + sd*pP
+         else
+            fZIRIp = ret*qpc + sd*pP
+         end if
          fZIRDp = fZIRIp*min(1._rk,self%pe_r1*self%xR1p)
          fZIRPp = fZIRIp - fZIRDp
 
@@ -475,7 +495,11 @@ contains
          fZIN1p = MAX( 0._rk, pP - self%qpc*cP)*self%stempp
 
          ! Source equation for phosphorus in biomass
-         _SET_ODE_(self%id_p,sum(sprey*preypP) - fZIRPp - fZIRDp - fZIN1p)
+         if (self%isw_egest_quota == 1) then
+            _SET_ODE_(self%id_p,ingested_p - fZIRIp - fZIN1p)
+         else
+            _SET_ODE_(self%id_p,sum(sprey*preypP) - fZIRPp - fZIRDp - fZIN1p)
+         end if
 
          ! Phosphorus flux to dissolved and particulate organic matter.
          _SET_ODE_(self%id_RPp,+ fZIRPp)
@@ -502,7 +526,12 @@ contains
          ! -------------------------------
 
          ! Nitrogen loss to dissolved and particulate organic matter.
-         fZIRIn = ret*qnc + sd*nP
+         if (self%isw_egest_quota == 1) then
+            ingested_n = sum(sprey*preynP)
+            fZIRIn = min(ret*qnc, ingested_n) + sd*nP
+         else
+            fZIRIn = ret*qnc + sd*nP
+         end if
          fZIRDn = fZIRIn*min(1._rk,self%pe_r1*self%xR1n)
          fZIRPn = (fZIRIn - fZIRDn )
 
@@ -510,7 +539,11 @@ contains
          fZINIn = MAX( 0._rk, nP - self%qnc*cP)*self%stempn
 
          ! Source equation for nitrogen in biomass
-         _SET_ODE_(self%id_n,sum(sprey*preynP) - fZIRPn - fZIRDn - fZINIn)
+         if (self%isw_egest_quota == 1) then
+            _SET_ODE_(self%id_n,ingested_n - fZIRIn - fZINIn)
+         else
+            _SET_ODE_(self%id_n,sum(sprey*preynP) - fZIRPn - fZIRDn - fZINIn)
+         end if
 
          ! Nitrogen flux to dissolved and particulate organic matter.
          _SET_ODE_(self%id_RPn,+ fZIRPn)
