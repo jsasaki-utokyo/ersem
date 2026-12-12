@@ -7,14 +7,17 @@
 !
 !   1. Autolysis (k_autolysis): POM → DOM (R1/R2/R3)
 !      Extracellular enzymatic hydrolysis by particle-attached bacteria.
-!      Products distributed by DiToro G-model: G1(65%)→R1, G2(25%)→R2, G3(10%)→R3.
+!      Products split by the default fractions 0.65/0.25/0.10 to R1/R2/R3. (jsasaki 2026-12-12: these are Di Toro's
+!      nitrogen G-class fractions for deposited sediment POM, not a published split of hydrolysis products.)
 !      No O2 consumed. O2 is consumed later when DOM is oxidized.
 !
 !   2. Direct oxidation (k_oxidation): POM → CO2 + O2 consumed
 !      Respiration by particle-attached bacteria at particle surface.
 !
 ! The two rates are INDEPENDENT (not a fraction of a single rate):
-!   BROM reference: k_autolysis=0.15/d, k_oxidation=0.01/d
+!   Defaults k_autolysis=0.15/d, k_oxidation=0.01/d. (jsasaki 2026-12-12: these are NOT BROM's values. BROM
+!   (Yakushev et al. 2017, Table 3a p.463) has K_PON_DON 0.1, K_PON_ox 0.002, K_DON_ox 0.01 d-1, its own temperature
+!   law (Table 2a p.458), no T or O2 factor on autolysis, and K_omox_o2 1 uM.)
 !
 ! jsasaki 2026-11-30: allow particulate opal to dissolve independently of organic decay.
 ! By default Si follows both organic pathways. With si_separate, RPs dissolves into N5s
@@ -23,8 +26,10 @@
 ! B1's sRP pathway should be set to zero when using this module.
 !
 ! References:
-!   BROM (Yakushev et al. 2017): autolysis=0.15/d, oxidation=0.01/d
-!   DiToro (2001): G1=65%, G2=25%, G3=10%
+!   BROM (Yakushev et al. 2017): the two-pathway idea only; its values differ (see above).
+!   Di Toro (2001) via Testa et al. 2013, Table 2 p.251: sediment G-class fractions C 0.65/0.20/0.15,
+!   N 0.65/0.25/0.10; the defaults here are the N split, used without a published basis as a hydrolysis split.
+!   TB-FVCOM box-ersem/docs/organic_classes_unified_design.md (decision 9, 2026-12-12).
 !
 ! jsasaki 2026-03-19: Initial implementation (direct oxidation only)
 ! jsasaki 2026-03-20: Redesign with autolysis + G-model DOM split
@@ -93,9 +98,9 @@ contains
 
       ! --- Two independent rate constants (jsasaki 2026-03-21) ---
       call self%get_parameter(self%k_autolysis, 'k_autolysis', '1/d', &
-         'autolysis rate: POM to DOM (BROM: 0.15)', default=0.15_rk)
+         'autolysis rate: POM to DOM (default 0.15; not a BROM value)', default=0.15_rk)
       call self%get_parameter(self%k_oxidation, 'k_oxidation', '1/d', &
-         'direct oxidation rate: POM to CO2+O2 (BROM: 0.01)', default=0.01_rk)
+         'direct oxidation rate: POM to CO2+O2 (default 0.01; BROM DON rate, not its PON rate)', default=0.01_rk)
 
       ! --- G-model fractions (DiToro 2001) ---
       call self%get_parameter(self%f_G1, 'f_G1', '-', &

@@ -84,7 +84,9 @@ Direct oxidation (POM → CO2 + O2):
   dDIC/dt += rate_ox / CMass
 ```
 
-G-model fractions (DiToro 2001): f_G1=0.65, f_G2=0.25, f_G3=0.10.
+Default fractions f_G1=0.65, f_G2=0.25, f_G3=0.10. **Correction (2026-12-12):** these are Di Toro's *nitrogen*
+G-class fractions for deposited sediment POM (carbon: 0.65/0.20/0.15; Testa et al. 2013, Table 2 p.251). They have no
+published basis as a split of hydrolysis products into DOM classes.
 
 ### DOM Oxidation (`dom_decay`)
 
@@ -101,8 +103,8 @@ Both dom_decay and B1 act on the same R1/R2/R3 pools simultaneously.
 
 | Parameter | Unit | Default | Description |
 |-----------|------|:-------:|-------------|
-| `k_autolysis` | 1/d | 0.15 | Hydrolysis rate: POM → DOM (BROM: 0.15) |
-| `k_oxidation` | 1/d | 0.01 | Direct oxidation: POM → CO2+O2 (BROM: 0.01) |
+| `k_autolysis` | 1/d | 0.15 | Hydrolysis rate: POM → DOM (not a BROM value; BROM K_PON_DON = 0.1) |
+| `k_oxidation` | 1/d | 0.01 | Direct oxidation: POM → CO2+O2 (BROM's DON rate; BROM K_PON_ox = 0.002) |
 | `f_G1` | - | 0.65 | Labile fraction → R1 (DiToro G1) |
 | `f_G2` | - | 0.25 | Semi-labile fraction → R2 (DiToro G2) |
 | `f_G3` | - | 0.10 | Semi-refractory fraction → R3 (DiToro G3) |
@@ -117,8 +119,12 @@ Both dom_decay and B1 act on the same R1/R2/R3 pools simultaneously.
 | `si_sat` | mmol Si/m³ | 0 | Dissolved Si saturation concentration. Values ≤ 0 disable saturation inhibition |
 | `rates_per_day` | – | true | Apply all three rate coefficients per day. False reproduces the historical per-second interpretation |
 
-**Note on defaults:** BROM defaults (k_autolysis=0.15) are too high for
-Tokyo Bay. Phase 39b found k_aut_R6=0.02-0.03 is optimal (see Validation).
+**Note on defaults (corrected 2026-12-12):** the 0.15/0.01 defaults are not BROM's values (BROM, Yakushev et al.
+2017, Table 3a p.463: K_PON_DON 0.1, K_PON_ox 0.002, K_DON_ox 0.01 d-1; autolysis without T or O2 factors; K_omox_o2
+1 uM). ~~BROM defaults (k_autolysis=0.15) are too high for Tokyo Bay. Phase 39b found k_aut_R6=0.02-0.03 is optimal.~~
+**Retracted:** that finding rested on the 86400x per-second defect (docs/dom_pom_decay_unit_defect_20261105.md in
+TB-FVCOM/ersem); the corrected 3-D re-test barely changes skill. The values have not been tuned since
+(owner 2026-11-23: "tune later"). See TB-FVCOM box-ersem/docs/organic_classes_unified_design.md, decision 9.
 
 ### Water-column opal dissolution
 
@@ -199,7 +205,8 @@ and `RPs = 8 mmol Si/m³`, the donor loses and the receiver gains 1 mmol Si/m³/
 ### Phase 37-38 (114 cases): pom_decay v2 with autolysis + dom_decay
 
 - P5 Tmax fix remains essential
-- BROM defaults (k_aut=0.15) cause extreme over-consumption
+- ~~BROM defaults (k_aut=0.15) cause extreme over-consumption~~ (retracted 2026-11-05: per-second defect; and 0.15 is
+  not a BROM value)
 - k_dom_R1=0.05 (BROM-like) too high; k_dom_R1=0.01 better
 - f_aut fraction approach was abandoned (v2 → v3) because autolysis
   and direct oxidation have fundamentally different timescales
@@ -225,8 +232,10 @@ POM present in the domain, not on where it sinks.
 | 0.05 | −1.08 | −1.40 | Over-consumption |
 | 0.15 (BROM) | −2.86 | −2.75 | Severe over-consumption |
 
-k_aut_R6 = 0.02–0.03 (half-life 23–35 days) is optimal for Tokyo Bay.
-This is ~5–8× slower than BROM's default (0.15 /d, half-life 4.6 days).
+~~k_aut_R6 = 0.02–0.03 (half-life 23–35 days) is optimal for Tokyo Bay.
+This is ~5–8× slower than BROM's default (0.15 /d, half-life 4.6 days).~~
+**Retracted (2026-11-05, recorded here 2026-12-12):** the Phase 37-39c table above was computed under the 86400x
+per-second defect; it does not show an optimum. 0.15 d-1 is not a BROM value.
 
 ### Remaining Issues (as of Phase 39c)
 
