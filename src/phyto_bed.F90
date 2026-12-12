@@ -8,7 +8,7 @@
 !      before (Q6, Q1, Q7), so a pool that dies at once reproduces the old deposition.
 !      Basis of m_b: dark survival of Skeletonema in head-of-bay Tokyo Bay surface sediment, 58.8 % left after 30 d at
 !      in-situ temperature (Liu et al. 2025, Plankton Benthos Res 20:17-28, Fig. 6): 0.018 d-1; range 0.007-0.05 d-1.
-!   2. resuspension back into P (c, n, p, s, f; chlorophyll at P's current Chl:C in the bottom cell, or chl_c when P is
+!   2. resuspension back into P (coupling key 'phyto'; c, n, p, s, f; chlorophyll at P's current Chl:C in the bottom cell, or chl_c when P is
 !      absent there) at the specific rate fac = min(max_rel, er E) (d-1), with E the relative excess bed stress:
 !        isw_res = 0: no resuspension;
 !        isw_res = 1: E = max(0, tau/tau_ce - 1), tau the bottom stress (standard variable bottom_stress; 3-D hosts);
@@ -123,7 +123,7 @@ contains
          else
             call self%register_dependency(self%id_exc, type_horizontal_standard_variable(name='box_bed_stress_excess', units='Pa'))
          end if
-         call self%register_model_dependency(self%id_ptype, 'P')
+         call self%register_model_dependency(self%id_ptype, 'phyto')
          call add_return(self%id_Pc, 'c', 'mg C', .true.)
          call add_return(self%id_Pn, 'n', 'mmol N', self%has_n)
          call add_return(self%id_Pp, 'p', 'mmol P', self%has_p)
