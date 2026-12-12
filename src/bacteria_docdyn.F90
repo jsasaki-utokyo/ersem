@@ -7,6 +7,8 @@ module ersem_bacteria_docdyn
 
    use ersem_shared
    use ersem_pelagic_base
+   use organic_kernel, only: ok_params, ok_theta, ok_pathway_factors, ok_product_split
+   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
    use benthos_shared_laws, only: th_q10, o2_limit   ! jsasaki 2026-11-26: rev53 B1: the O2 law of part B (o2law_mask) and the pure Q10 law
 
    implicit none
@@ -51,6 +53,11 @@ module ersem_bacteria_docdyn
       real(rk) :: frB1R3
       real(rk) :: DeniX,reoX,omroX,omonX,chN3oX
       integer  :: denit
+      ! 5c first-order DOC processing (R1, R2, R3).
+      integer :: isw_dom_proc
+      real(rk) :: k_dom(3), q10_dom, alpha_SL
+      type(ok_params) :: dom_pathways
+      type(type_diagnostic_variable_id) :: id_dom_proc_U, id_dom_proc_Facc, id_dom_proc_theta
       !---> jsasaki 2026-11-26: rev53 B1 (part B, design_b 2.2): O2-law mask (bit 1 T temperature law, 2 U uptake limiter after the substrate cap, 4 Y yield, 8 R rest respiration and withheld maintenance), default 0
       integer  :: o2law_mask
       real(rk) :: o2law_K, o2law_n
@@ -110,6 +117,10 @@ contains
       call self%get_parameter(self%qnB1cX,  'qnc',     'mmol N/mg C','maximum nitrogen to carbon ratio')
       call self%get_parameter(self%urB1_O2X,'ur_O2',   'mmol O_2/mg C','oxygen consumed per carbon respired')
       call self%get_parameter(self%denit,   'denit',   '-',           'denitrification switch (0: off, 1: on)',default=0,minimum=0,maximum=1)
+      call self%get_parameter(self%isw_dom_proc, 'isw_dom_proc', '-', &
+         'DOC processing (0 legacy, 1 first-order aerobic)', default=0, minimum=0, maximum=1)
+      if (self%isw_dom_proc == 1 .and. self%denit == 1) &
+         call self%fatal_error('initialize', 'isw_dom_proc=1 is aerobic only and requires denit=0')
       !---> jsasaki 2026-11-26: rev53 B1 (design_b 2.2): the O2-law mask; nothing is registered or computed at 0
       call self%get_parameter(self%o2law_mask, 'o2law_mask', '-', 'part B O2-law mask (bit 1: Q10 law, 2: uptake limiter, 4: yield, 8: rest respiration and withheld maintenance)', default=0, minimum=0, maximum=15)
       if (self%o2law_mask /= 0) then
@@ -201,6 +212,7 @@ contains
       call self%get_parameter(self%rR2B1X,'rR2','-','fraction of semi-labile DOC available to bacteria')
       call self%get_parameter(self%rR3B1X,'rR3','-','fraction of semi-refractory DOC available to bacteria')
       call self%get_parameter(self%frB1R3,'frR3','-','fraction of activity respiration converted to semi-refractory DOC')
+      if (self%isw_dom_proc == 1) call initialize_dom_proc(self)
 
       ! Register links to external total dissolved inorganic carbon, dissolved oxygen pools
       call self%register_state_dependency(self%id_O3c,'O3c','mmol C/m^3','carbon dioxide')
@@ -277,6 +289,41 @@ contains
       end if
    end subroutine
 
+   subroutine initialize_dom_proc(self)
+      class(type_ersem_bacteria_docdyn), intent(inout), target :: self
+
+      if (any(self%sRPR1 /= 0._rk)) call self%fatal_error('initialize', &
+         'isw_dom_proc=1 requires zero POM uptake (all sRP*R1 = 0)')
+      self%dom_pathways%enabled = [.true., .false., .false., .false.]
+      call self%get_parameter(self%k_dom(1), 'k_L', '1/d', 'R1 processing at 20 C')
+      call self%get_parameter(self%k_dom(2), 'k_SL', '1/d', 'R2 processing at 20 C', default=0._rk)
+      call self%get_parameter(self%k_dom(3), 'k_R', '1/d', 'R3 processing at 20 C', default=0._rk)
+      call self%get_parameter(self%q10_dom, 'q10_dom', '-', 'DOC processing Q10', &
+         default=2.03933_rk)
+      call self%get_parameter(self%dom_pathways%k_o2, 'K_O2_dom', 'mmol O_2/m^3', &
+         'oxygen half-saturation for DOC processing', default=3._rk)
+      call self%get_parameter(self%alpha_SL, 'alpha_SL', '-', &
+         'fraction of persistent DOC product entering R2', default=0._rk)
+
+      if (.not. all(ieee_is_finite(self%k_dom)) .or. any(self%k_dom < 0._rk)) &
+         call self%fatal_error('initialize', 'k_L, k_SL and k_R must be finite and nonnegative')
+      if (.not. ieee_is_finite(self%q10_dom) .or. self%q10_dom <= 0._rk) &
+         call self%fatal_error('initialize', 'q10_dom must be finite and positive')
+      if (.not. ieee_is_finite(self%dom_pathways%k_o2) .or. self%dom_pathways%k_o2 <= 0._rk) &
+         call self%fatal_error('initialize', 'K_O2_dom must be finite and positive')
+      if (.not. (self%alpha_SL >= 0._rk .and. self%alpha_SL <= 1._rk)) &
+         call self%fatal_error('initialize', 'alpha_SL must be in [0, 1]')
+      if (.not. ieee_is_finite(self%frB1R3) .or. self%frB1R3 < 0._rk) &
+         call self%fatal_error('initialize', '5c requires finite nonnegative frR3')
+
+      call self%register_diagnostic_variable(self%id_dom_proc_U, 'dom_proc_U', 'mg C/m^3/d', &
+         'total gross DOC processing by B1')
+      call self%register_diagnostic_variable(self%id_dom_proc_Facc, 'dom_proc_Facc', '-', &
+         'aerobic factor for DOC processing')
+      call self%register_diagnostic_variable(self%id_dom_proc_theta, 'dom_proc_theta', '-', &
+         'temperature factor for DOC processing')
+   end subroutine initialize_dom_proc
+
    subroutine do(self,_ARGUMENTS_DO_)
 
       class (type_ersem_bacteria_docdyn),intent(in) :: self
@@ -306,6 +353,10 @@ contains
       ! jsasaki 2026-11-26: rev53 B1: the enabled path is a separate routine (the loop below is untouched)
       if (self%o2law_mask /= 0) then
          call self%do_o2law53(_ARGUMENTS_DO_)
+         return
+      end if
+      if (self%isw_dom_proc == 1) then
+         call do_dom_proc(self,_ARGUMENTS_DO_)
          return
       end if
 
@@ -599,6 +650,11 @@ contains
       real(rk),dimension(self%nRP) :: RPc,RPcP,RPnP,RPpP
       real(rk),dimension(self%nRP) :: fRPB1c,fRPB1p,fRPB1n
 
+      if (self%isw_dom_proc == 1) then
+         call do_dom_proc(self,_ARGUMENTS_DO_)
+         return
+      end if
+
       ! Enter spatial loops (if any)
       _LOOP_BEGIN_
 
@@ -889,6 +945,149 @@ contains
    end subroutine do_o2law53
    !<--- jsasaki 2026-11-26
 
+
+   ! Legacy quota relaxation. Release uses prognostic carbon, uptake includes background.
+   pure real(rk) function quota_exchange(q, target, c, c_bg, nutrient, half_sat) result(flux)
+      real(rk), intent(in) :: q, target, c, c_bg, nutrient, half_sat
+
+      if (q > target) then
+         flux = (q - target) * c / onedayX
+      else if (nutrient == 0._rk) then
+         flux = 0._rk
+      else
+         flux = (q - target) * c_bg * nutrient / (nutrient + half_sat) / onedayX
+      end if
+   end function quota_exchange
+
+   ! 5c for both B1 paths. Only B1 physiology sees the rev53 mask.
+   subroutine do_dom_proc(self,_ARGUMENTS_DO_)
+      class(type_ersem_bacteria_docdyn), intent(in) :: self
+      _DECLARE_ARGUMENTS_DO_
+      real(rk) :: temp, o2, theta, factors(4), doc(3), rate(3), uptake(3), u
+      real(rk) :: don, dop, un, up, nh4, po4, exchange_n, exchange_p
+      real(rk) :: c, n, p, c_bg, n_bg, p_bg, qn, qp
+      real(rk) :: et, f_b, yield, growth, activity, product_sl, product_r
+      real(rk) :: mortality, rest_unl, rest, withheld, resp, excretion, net, bgeff
+
+      _LOOP_BEGIN_
+         _GET_(self%id_ETW,temp)
+         _GET_(self%id_O2o,o2)
+         _GET_(self%id_R1c,doc(1))
+         _GET_(self%id_R2c,doc(2))
+         _GET_(self%id_R3c,doc(3))
+         _GET_(self%id_R1n,don)
+         _GET_(self%id_R1p,dop)
+         _GET_(self%id_N4n,nh4)
+         _GET_(self%id_N1p,po4)
+         _GET_(self%id_c,c)
+         _GET_(self%id_n,n)
+         _GET_(self%id_p,p)
+         _GET_WITH_BACKGROUND_(self%id_c,c_bg)
+         _GET_WITH_BACKGROUND_(self%id_n,n_bg)
+         _GET_WITH_BACKGROUND_(self%id_p,p_bg)
+
+         theta = ok_theta(temp, self%q10_dom)
+         call ok_pathway_factors(o2, 0._rk, 0._rk, 0._rk, self%dom_pathways, factors)
+         rate = 0._rk
+         where (doc > 0._rk) rate = self%k_dom * (theta * factors(1))
+         uptake = rate * doc
+         u = sum(uptake)
+         if (.not. ieee_is_finite(u)) &
+            call self%fatal_error('do_dom_proc', 'non-finite DOC processing rate')
+         ! Cancel R1c analytically in U_L * R1n/R1c and U_L * R1p/R1c.
+         un = rate(1) * don
+         up = rate(1) * dop
+         _SET_DIAGNOSTIC_(self%id_dom_proc_U,u)
+         _SET_DIAGNOSTIC_(self%id_dom_proc_Facc,factors(1))
+         _SET_DIAGNOSTIC_(self%id_dom_proc_theta,theta)
+
+         if (iand(self%o2law_mask, 1) /= 0) then
+            et = th_q10(temp, self%q10B1X, self%Tref)
+         else
+            et = max(0._rk, self%q10B1X**((temp-self%Tref)/10._rk) &
+                          - self%q10B1X**((temp-32._rk)/3._rk))
+         end if
+         yield = self%puB1X
+         mortality = self%sdB1X * et
+         rest_unl = self%srsB1X * c * et
+         rest = rest_unl
+         withheld = 0._rk
+         if (self%o2law_mask /= 0) then
+            f_b = o2_limit(max(o2, 0._rk), 0._rk, self%o2law_K, self%o2law_n)
+            if (iand(self%o2law_mask, 4) /= 0) &
+               yield = self%puB1X * f_b + self%puB1oX * (1._rk - f_b)
+            if (iand(self%o2law_mask, 8) /= 0) then
+               rest = rest_unl * f_b
+               withheld = (1._rk - f_b) * self%srsB1X * et * c
+               mortality = mortality + (1._rk - f_b) * self%srsB1X * et
+            end if
+            _SET_DIAGNOSTIC_(self%id_o2law_bits,real(self%o2law_mask,rk))
+            _SET_DIAGNOSTIC_(self%id_o2law_F,f_b)
+            _SET_DIAGNOSTIC_(self%id_o2law_rest_unl,rest_unl)
+            _SET_DIAGNOSTIC_(self%id_o2law_T,temp)
+            _SET_DIAGNOSTIC_(self%id_o2law_withheld,withheld)
+         end if
+         call ok_product_split(u, yield, self%frB1R3, self%alpha_SL, &
+                               growth, activity, product_sl, product_r)
+
+         ! A completely empty B1 (including c0) has no quota imbalance.
+         qn = self%qnB1cX
+         qp = self%qpB1cX
+         if (c_bg > 0._rk) then
+            qn = n_bg / c_bg
+            qp = p_bg / c_bg
+         end if
+         exchange_n = quota_exchange(qn, self%qnB1cX, c, c_bg, nh4, self%chB1nX)
+         exchange_p = quota_exchange(qp, self%qpB1cX, c, c_bg, po4, self%chB1pX)
+         excretion = max(0._rk, 1._rk - qp/self%qpB1cX, 1._rk - qn/self%qnB1cX) * c
+         resp = activity + rest
+         net = growth - rest - mortality*c - excretion
+         bgeff = 0._rk
+         if (u > 0._rk) bgeff = max(net, 0._rk) / u
+
+         _SET_ODE_(self%id_c,net)
+         _SET_ODE_(self%id_R1c,mortality*c - uptake(1))
+         _SET_ODE_(self%id_R2c,excretion + product_sl - uptake(2))
+         _SET_ODE_(self%id_R3c,product_r - uptake(3))
+         _SET_ODE_(self%id_O3c,resp/CMass)
+         _SET_ODE_(self%id_O2o,-resp*self%urB1_O2X)
+         _SET_ODE_(self%id_n,un - exchange_n - mortality*n)
+         _SET_ODE_(self%id_p,up - exchange_p - mortality*p)
+         _SET_ODE_(self%id_R1n,mortality*n - un)
+         _SET_ODE_(self%id_R1p,mortality*p - up)
+         _SET_ODE_(self%id_N4n,exchange_n)
+         _SET_ODE_(self%id_N1p,exchange_p)
+         _SET_ODE_(self%id_TA,exchange_n - exchange_p)
+
+         _SET_DIAGNOSTIC_(self%id_bgeff,bgeff)
+         _SET_DIAGNOSTIC_(self%id_fB1O3c,resp)
+         _SET_DIAGNOSTIC_(self%id_fB1R1c,mortality*c)
+         _SET_DIAGNOSTIC_(self%id_fB1R2c,excretion + product_sl)
+         _SET_DIAGNOSTIC_(self%id_fB1R3c,product_r)
+         _SET_DIAGNOSTIC_(self%id_fR1B1c,uptake(1))
+         _SET_DIAGNOSTIC_(self%id_fR2B1c,uptake(2))
+         _SET_DIAGNOSTIC_(self%id_fR3B1c,uptake(3))
+         _SET_DIAGNOSTIC_(self%id_fB1NIn,exchange_n)
+         _SET_DIAGNOSTIC_(self%id_fB1N1p,exchange_p)
+         _SET_DIAGNOSTIC_(self%id_fB1R1n,mortality*n)
+         _SET_DIAGNOSTIC_(self%id_fB1R1p,mortality*p)
+         _SET_DIAGNOSTIC_(self%id_fR1B1n,un)
+         _SET_DIAGNOSTIC_(self%id_fR1B1p,up)
+         _SET_DIAGNOSTIC_(self%id_fRPB1c,0._rk)
+         _SET_DIAGNOSTIC_(self%id_fRPB1n,0._rk)
+         _SET_DIAGNOSTIC_(self%id_fRPB1p,0._rk)
+         if (self%isw_ledger == 1) then
+            _SET_DIAGNOSTIC_(self%id_ledger_resp_O3c,resp/CMass)
+            _SET_DIAGNOSTIC_(self%id_ledger_resp_O2o,-resp*self%urB1_O2X)
+            _SET_DIAGNOSTIC_(self%id_ledger_pexch_N1p,exchange_p)
+            _SET_DIAGNOSTIC_(self%id_ledger_pexch_TA,-exchange_p)
+            _SET_DIAGNOSTIC_(self%id_ledger_nexch_N4n,exchange_n)
+            _SET_DIAGNOSTIC_(self%id_ledger_nexch_TA,exchange_n)
+         end if
+      _LOOP_END_
+
+      call remineralization(self,_ARGUMENTS_DO_)
+   end subroutine do_dom_proc
 
    subroutine remineralization(self,_ARGUMENTS_DO_)
 
