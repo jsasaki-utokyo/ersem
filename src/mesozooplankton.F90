@@ -348,6 +348,393 @@ contains
       class (type_ersem_mesozooplankton),intent(in) :: self
       _DECLARE_ARGUMENTS_DO_
 
+      ! Dispatch before the spatial loop. Even a branch inside the loop can change
+      ! ifx -O3 rounding, so keep do_legacy and its locals identical to 8600b1a.
+      if (self%isw_egest_quota == 0) then
+         call do_legacy(self,_ARGUMENTS_DO_)
+      else
+         call do_quota(self,_ARGUMENTS_DO_)
+      end if
+
+   end subroutine do
+
+   subroutine do_legacy(self,_ARGUMENTS_DO_)
+
+      class (type_ersem_mesozooplankton),intent(in) :: self
+      _DECLARE_ARGUMENTS_DO_
+
+      integer  :: iprey,istate
+      real(rk) :: ETW,eO2mO2
+      real(rk) :: c,cP
+      real(rk),dimension(self%nprey) :: preycP,preypP,preynP,preysP,preylP
+      real(rk),dimension(self%nprey) :: sprey,rupreyc,fpreyc
+      real(rk) :: preyP
+      real(rk) :: et,CORROX,eO2
+      real(rk) :: O2o_lim, Fr_o2, Ff_o2, Fm_o2, g_o2, sd_o2   ! jsasaki 2026-11-22: isw_o2lim locals
+      real(rk) :: rum,put_u,rug
+      real(rk) :: sd,rd
+      real(rk) :: ineff
+      real(rk) :: rrs,rra
+      real(rk) :: fZIO3c, winter_o2
+      real(rk) :: ret,fZIRDc,fZIRPc
+      real(rk) :: fZIRIp,fZIRDp,fZIRPp
+      real(rk) :: fZIRIn,fZIRDn,fZIRPn
+      real(rk) :: SZIc,SZIn,SZIp
+      real(rk) :: excess_c, excess_n, excess_p
+      real(rk) :: intprey
+
+      ! Initialize intprey to 0 to handle self%minprey == 0 correctly
+      intprey = 0.0_rk
+
+      ! Enter spatial loops (if any)
+      _LOOP_BEGIN_
+
+         ! Get depth-integrated prey in mg C/m^2 (pre-multiplied with CMass, so it comes in mg C rather than mmol C)
+         if (self%Minprey > 0) then
+            _GET_HORIZONTAL_(self%id_inttotprey,intprey)
+         end if
+
+         if (intprey >= self%Minprey) then
+            ! Enough prey available - not overwintering
+
+            ! Get environment (temperature, oxygen saturation)
+            _GET_(self%id_ETW,ETW)
+            _GET_(self%id_eO2mO2,eO2mO2)
+            eO2mO2 = min(1.0_rk,eO2mO2)
+
+            ! Get own concentrations: c includes background concentration and is used in source terms,
+            ! cP excludes background concentration and is used in sink terms.
+            _GET_WITH_BACKGROUND_(self%id_c,c)
+            _GET_(self%id_c,cP)
+
+            ! Get prey concentrations
+            do iprey=1,self%nprey
+               _GET_(self%id_preyc(iprey), preycP(iprey))
+               _GET_(self%id_preyp(iprey), preypP(iprey))
+               _GET_(self%id_preyn(iprey), preynP(iprey))
+               _GET_(self%id_preys(iprey), preysP(iprey))
+               _GET_(self%id_preyl(iprey), preylP(iprey))
+            end do
+
+            ! Prey carbon was returned in mmol (due to units of standard_variables%total_carbon); convert to mg
+            preycP = preycP*CMass
+
+            ! Temperature effect:
+            et = max(0.0_rk,self%q10**((ETW-self%Tref)/10._rk) - self%q10**((ETW-32._rk)/3._rk))
+
+            ! Oxygen limitation (based on oxygen saturation eO2mO2):
+            CORROX = 1._rk + self%chro
+            eO2 = MIN(1._rk,CORROX*(eO2mO2/(self%chro + eO2mO2)))
+
+            !---> jsasaki 2026-11-22: O2 limitation (docs/plankton_o2_limitation.md 5.2, laws L1-L4): factors on water O2
+            if (self%isw_o2lim == 1) then
+               _GET_(self%id_O2o,O2o_lim)
+               Fr_o2 = o2_limit(O2o_lim, self%o2lim_rl, self%o2lim_Kresp, self%o2lim_n)
+               Ff_o2 = o2_limit(O2o_lim, self%o2lim_rl, self%o2lim_Kfeed, self%o2lim_n)
+               Fm_o2 = o2_limit(O2o_lim, self%o2lim_rl, self%o2lim_Kmort, self%o2lim_n)
+               g_o2 = min(Ff_o2, Fr_o2)
+            end if
+            !<--- jsasaki 2026-11-22
+
+            ! Compute effective prey preference "sprey" (dimensionless).
+            ! This equals the reference preference value, self%suprey, multiplied by a hyperbolic function
+            ! of prey abundance ranging from 0 in the absence of prey, to 1 at abundant prey. As a result,
+            ! prey preferences are dynamically adapted so that more abundant prey types are preferred.
+            ! Note: the sprey calculation has been designed specifically to protect against 0/0 when prey and minfood are 0.
+            sprey = self%suprey
+            if (self%minfood>0.0_rk) sprey = sprey*preycP/(preycP+self%minfood)
+
+            ! Compute total available prey (mg C/m3), weighted according to effective prey preferences.
+            rupreyc = sprey*preycP
+            rum = sum(rupreyc)
+
+            ! Prey uptake based on a Michaelis-Menten/Type II functional response with dynamic preferences "sprey".
+            ! put_u is the relative rate of uptake (1/d), rug the absolute rate of uptake (mg C/m3/d)
+            put_u = self%sum/(rum + self%chuc)*et*c
+            if (self%isw_o2lim == 1) put_u = put_u*g_o2   ! jsasaki 2026-11-22: L2: O2-limited feeding (prey losses follow)
+            rug = put_u*rum
+
+            ! Loss rates of individual prey types: sprey is the specific loss rate (1/d), fpreyc the absolute loss rate (mg C/m3/d)
+            sprey = put_u*sprey
+            fpreyc = put_u*rupreyc
+
+            ! Apply specific predation rates to all state variables of every prey.
+            do iprey=1,self%nprey
+               do istate=1,size(self%id_prey(iprey)%state)
+                  _GET_(self%id_prey(iprey)%state(istate),preyP)
+                  _SET_ODE_(self%id_prey(iprey)%state(istate),-sprey(iprey)*preyP)
+               end do
+            end do
+
+            ! Specific mortality (1/d): background mortality + mortality due to oxygen limitation.
+            sd = self%sd + (1._rk - eO2)*self%sdo
+            !---> jsasaki 2026-11-22: L3 + L4 replace the saturation term: O2-related mortality and the withheld rest respiration
+            if (self%isw_o2lim == 1) then
+               sd_o2 = self%o2lim_sdm*(1._rk - Fm_o2)*et + (1._rk - Fr_o2)*self%srs*et
+               sd = self%sd + sd_o2
+               _SET_DIAGNOSTIC_(self%id_o2lim_Fr,Fr_o2)
+               _SET_DIAGNOSTIC_(self%id_o2lim_g,g_o2)
+               _SET_DIAGNOSTIC_(self%id_o2lim_mort,sd_o2*cP)
+            end if
+            !<--- jsasaki 2026-11-22
+
+            ! Compute abolute mortality (mg C/m3/d) from specific mortality and biomass.
+            rd = sd*cP
+
+            ! Assimilation inefficiency (dimensionless):
+            ineff = 1._rk - self%pu
+
+            ! Excretion and egestion of organic matter (part dissolved, part particulate)
+            ret = ineff * sum(fpreyc*self%pu_ea)
+            fZIRDc = (ret + rd)*self%pe_R1
+            fZIRPc = (ret + rd)*(1._rk - self%pe_R1)
+
+            ! Rest respiration (mg C/m3/d), corrected for prevailing temperature
+            rrs = self%srs*et*cP
+            if (self%isw_o2lim == 1) rrs = rrs*Fr_o2   ! jsasaki 2026-11-22: L1: O2-limited rest respiration
+
+            ! Activity respiration (mg C/m3/d)
+            rra = ineff * rug - ret
+
+            ! Total respiration (mg C/m3/d)
+            fZIO3c = rrs + rra
+
+            if (_AVAILABLE_(self%id_L2c)) then
+               ! Send non-dissolved fraction of consumed calcite to external calcite pool.
+               ! As the consumed calcite has not yet been taken away from the dissolved
+               ! inorganic carbon pool (prey calcite is "virtual calcite", materializing only
+               ! the moment the prey dies), do so now.
+               _SET_ODE_(self%id_L2c,  (1.0_rk-self%gutdiss)*ineff*sum(self%pu_ea*sprey*preylP))
+               _SET_ODE_(self%id_O3c, -(1.0_rk-self%gutdiss)*ineff*sum(self%pu_ea*sprey*preylP)/CMass)
+               _SET_ODE_(self%id_TA,-2*(1.0_rk-self%gutdiss)*ineff*sum(self%pu_ea*sprey*preylP)/CMass)   ! CaCO3 formation decreases alkalinity by 2 units
+               _SET_DIAGNOSTIC_ (self%id_calc,(1.0_rk-self%gutdiss)*ineff*sum(self%pu_ea*sprey*preylP))
+               if (self%isw_ledger == 1) then
+                  _SET_DIAGNOSTIC_(self%id_ledger_gutcal_L2c,  (1.0_rk-self%gutdiss)*ineff*sum(self%pu_ea*sprey*preylP))
+                  _SET_DIAGNOSTIC_(self%id_ledger_gutcal_O3c, -(1.0_rk-self%gutdiss)*ineff*sum(self%pu_ea*sprey*preylP)/CMass)
+                  _SET_DIAGNOSTIC_(self%id_ledger_gutcal_TA,-2*(1.0_rk-self%gutdiss)*ineff*sum(self%pu_ea*sprey*preylP)/CMass)
+               end if
+            else
+               _SET_DIAGNOSTIC_ (self%id_calc,0.0_rk)
+               if (self%isw_ledger == 1) then
+                  _SET_DIAGNOSTIC_(self%id_ledger_gutcal_L2c, 0.0_rk)
+                  _SET_DIAGNOSTIC_(self%id_ledger_gutcal_O3c, 0.0_rk)
+                  _SET_DIAGNOSTIC_(self%id_ledger_gutcal_TA, 0.0_rk)
+               end if
+            end if
+
+            ! Source equation for carbon in biomass (NB cannibalism is handled as part of predation formulation)
+            SZIc = rug - fZIRDc - fZIRPc - fZIO3c
+
+            ! Carbon flux to labile dissolved, refractory dissolved, and particulate organic matter.
+            _SET_ODE_(self%id_R1c, + fZIRDc * self%R1R2)
+            _SET_ODE_(self%id_R2c, + fZIRDc * (1._rk-self%R1R2))
+            _SET_ODE_(self%id_RPc, + fZIRPc)
+
+            ! Account for CO2 production and oxygen consumption in respiration.
+            _SET_ODE_(self%id_O3c, + fZIO3c/CMass)
+            _SET_ODE_(self%id_O2o, - fZIO3c*self%urB1_O2)
+            if (self%isw_ledger == 1) then
+               _SET_DIAGNOSTIC_(self%id_ledger_resp_O3c, + fZIO3c/CMass)
+               _SET_DIAGNOSTIC_(self%id_ledger_resp_O2o, - fZIO3c*self%urB1_O2)
+            end if
+
+            do iprey=1,self%nprey
+                _SET_DIAGNOSTIC_(self%id_fpreyc(iprey),sprey(iprey)*PreycP(iprey))
+                _SET_DIAGNOSTIC_(self%id_fpreyn(iprey),sprey(iprey)*PreynP(iprey))
+                _SET_DIAGNOSTIC_(self%id_fpreyp(iprey),sprey(iprey)*PreypP(iprey))
+                _SET_DIAGNOSTIC_(self%id_fpreys(iprey),sprey(iprey)*PreysP(iprey))
+            end do
+            ! -------------------------------
+            ! Phosphorus
+            ! -------------------------------
+
+            ! Phosphorus loss to dissolved and particulate organic matter.
+            fZIRIp = (fZIRDc + fZIRPc) * self%qpc
+            fZIRDp = min(fZIRIp, fZIRDc * self%qpc * self%xR1p)
+            fZIRPp = fZIRIp - fZIRDp
+
+            ! Source equation for phosphorus in biomass
+            SZIp = sum(sprey*preypP) - fZIRPp - fZIRDp
+
+            ! Phosphorus flux to dissolved and particulate organic matter.
+            if (self%isw_dom_cnp == 1) then
+               _SET_ODE_(self%id_R1p, fZIRDp * self%R1R2)
+               _SET_ODE_(self%id_R2p, fZIRDp * (1._rk-self%R1R2))
+            else
+               _SET_ODE_(self%id_R1p, + fZIRDp)
+            end if
+            _SET_ODE_(self%id_RPp, + fZIRPp)
+
+            ! -------------------------------
+            ! Nitrogen
+            ! -------------------------------
+
+            ! Nitrogen loss to dissolved and particulate organic matter.
+            fZIRIn = (fZIRDc + fZIRPc) * self%qnc
+            fZIRDn = min(fZIRIn, fZIRDc * self%qnc * self%xR1n)
+            fZIRPn = fZIRIn - fZIRDn
+
+            ! Source equation for nitrogen in biomass
+            SZIn = sum(sprey*preynP) - fZIRPn - fZIRDn
+
+            ! Nitrogen flux to dissolved and particulate organic matter.
+            if (self%isw_dom_cnp == 1) then
+               _SET_ODE_(self%id_R1n, fZIRDn * self%R1R2)
+               _SET_ODE_(self%id_R2n, fZIRDn * (1._rk-self%R1R2))
+            else
+               _SET_ODE_(self%id_R1n, + fZIRDn)
+            end if
+            _SET_ODE_(self%id_RPn, + fZIRPn)
+
+            ! -------------------------------
+            ! Silicate
+            ! -------------------------------
+
+            ! Send all consumed silicate to particulate organic matter pool.
+            _SET_ODE_(self%id_RPs,sum(sprey*preysP))
+
+            ! -------------------------------
+            ! Iron
+            ! -------------------------------
+
+            if (use_iron) then
+               ! Iron dynamics:
+               ! Following Vichi et al., 2007 it is assumed that the iron fraction of the ingested phytoplankton
+               ! is egested as particulate detritus (Luca)
+               do iprey=1,self%nprey
+                  _GET_(self%id_preyf(iprey),preyP)
+                  if (preyP/=0.0_rk) _SET_ODE_(self%id_preyf_target(iprey),sprey(iprey)*preyP)
+               end do
+            end if
+
+            ! -------------------------------
+            ! Maintain constant stoichiometry
+            ! -------------------------------
+
+            ! Compute excess carbon flux, given that the maximum realizable carbon flux needs to be balanced
+            ! by corresponding nitrogen and phosphorus fluxes to maintain constant stoichiometry.
+            excess_c = max(max(SZIc - SZIp/self%qpc,SZIc - SZIn/self%qnc),0._rk)
+            SZIc = SZIc - excess_c
+            _SET_ODE_(self%id_c,SZIc)
+            _SET_ODE_(self%id_RPc,excess_c)
+
+            ! Compute excess nitrogen and phosphorus fluxes, based on final carbon flux.
+            excess_n = max(SZIn - SZIc*self%qnc,0.0_rk)
+            excess_p = max(SZIp - SZIc*self%qpc,0.0_rk)
+
+            ! Send excess nitrogen and phosphorus to ammonium and phosphate, respectively.
+            _SET_ODE_(self%id_N4n,excess_n)
+            _SET_ODE_(self%id_N1p,excess_p)
+            _SET_ODE_(self%id_TA,excess_n-excess_p)  ! Alkalinity contributions: +1 for NH4, -1 for PO4
+            if (self%isw_ledger == 1) then
+               _SET_DIAGNOSTIC_(self%id_ledger_excess_N4n, excess_n)
+               _SET_DIAGNOSTIC_(self%id_ledger_excess_N1p, excess_p)
+               _SET_DIAGNOSTIC_(self%id_ledger_excess_TA, excess_n-excess_p)
+               ! not overwintering: the overwintering terms are not applied
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_O2o, 0.0_rk)
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_biomass, 0.0_rk)
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_O3c, 0.0_rk)
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_N4n, 0.0_rk)
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_N1p, 0.0_rk)
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_TA, 0.0_rk)
+            end if
+            _SET_DIAGNOSTIC_(self%id_fZINIn,excess_n)
+            _SET_DIAGNOSTIC_(self%id_fZINIp,excess_p)
+
+         else
+
+            ! Insufficient prey - overwintering
+            _GET_(self%id_c,cP)
+
+            ! Respiration
+            fZIO3c = cP * self%repw
+            ! jsasaki 2026-12-03: use one realized rate for biomass, DIC, nutrients and oxygen.
+            if (self%isw_o2lim == 1) then
+               Fr_o2 = 1.0_rk
+               if (self%isw_winter_o2 == 1) then
+                  _GET_(self%id_O2o,O2o_lim)
+                  Fr_o2 = o2_limit(O2o_lim,self%o2lim_rl,self%o2lim_Kresp,self%o2lim_n)
+                  fZIO3c = fZIO3c * Fr_o2
+               end if
+               _SET_DIAGNOSTIC_(self%id_o2lim_Fr,Fr_o2)
+               _SET_DIAGNOSTIC_(self%id_o2lim_g,1.0_rk)
+               _SET_DIAGNOSTIC_(self%id_o2lim_mort,0.0_rk)
+            end if
+            winter_o2 = 0.0_rk
+            if (self%isw_winter_o2 == 1) then
+               winter_o2 = -fZIO3c*self%urB1_O2
+               _SET_ODE_(self%id_O2o,winter_o2)
+            end if
+
+            ! Mortality
+            fZIRPc = cP * self%mort
+            fZIRPn = fZIRPc*self%qnc
+            fZIRPp = fZIRPc*self%qpc
+
+            _SET_ODE_(self%id_RPc,fZIRPc)
+            _SET_ODE_(self%id_RPn,fZIRPn)
+            _SET_ODE_(self%id_RPp,fZIRPp)
+
+            _SET_ODE_(self%id_O3c,fZIO3c/CMass)
+            _SET_ODE_(self%id_N4n,fZIO3c*self%qnc)
+            _SET_ODE_(self%id_N1p,fZIO3c*self%qpc)
+            _SET_ODE_(self%id_TA, fZIO3c*(self%qnc-self%qpc))  ! Alkalinity contributions: +1 for NH4, -1 for PO4
+            if (self%isw_ledger == 1) then
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_O2o,winter_o2)
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_biomass,-fZIO3c)
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_O3c, fZIO3c/CMass)
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_N4n, fZIO3c*self%qnc)
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_N1p, fZIO3c*self%qpc)
+               _SET_DIAGNOSTIC_(self%id_ledger_winter_TA, fZIO3c*(self%qnc-self%qpc))
+               ! overwintering: the feeding terms are not applied
+               _SET_DIAGNOSTIC_(self%id_ledger_gutcal_L2c, 0.0_rk)
+               _SET_DIAGNOSTIC_(self%id_ledger_gutcal_O3c, 0.0_rk)
+               _SET_DIAGNOSTIC_(self%id_ledger_gutcal_TA, 0.0_rk)
+               _SET_DIAGNOSTIC_(self%id_ledger_resp_O3c, 0.0_rk)
+               _SET_DIAGNOSTIC_(self%id_ledger_resp_O2o, 0.0_rk)
+               _SET_DIAGNOSTIC_(self%id_ledger_excess_N4n, 0.0_rk)
+               _SET_DIAGNOSTIC_(self%id_ledger_excess_N1p, 0.0_rk)
+               _SET_DIAGNOSTIC_(self%id_ledger_excess_TA, 0.0_rk)
+            end if
+            _SET_DIAGNOSTIC_(self%id_fZINIn,fZIO3c*self%qnc)
+            _SET_DIAGNOSTIC_(self%id_fZINIp,fZIO3c*self%qpc)
+
+            _SET_ODE_(self%id_c,- fZIRPc - fZIO3c)
+
+            fZIRDc = 0.0_rk
+            fZIRDn = 0.0_rk
+            fZIRDp = 0.0_rk
+
+            do iprey=1,self%nprey
+                _SET_DIAGNOSTIC_(self%id_fpreyc(iprey),0.0_rk)
+                _SET_DIAGNOSTIC_(self%id_fpreyn(iprey),0.0_rk)
+                _SET_DIAGNOSTIC_(self%id_fpreyp(iprey),0.0_rk)
+                _SET_DIAGNOSTIC_(self%id_fpreys(iprey),0.0_rk)
+            end do
+            _SET_DIAGNOSTIC_(self%id_calc,0.0_rk)
+
+         end if
+
+         _SET_DIAGNOSTIC_(self%id_fZIRPc,fZIRPc)
+         _SET_DIAGNOSTIC_(self%id_fZIRPn,fZIRPn)
+         _SET_DIAGNOSTIC_(self%id_fZIRPp,fZIRPp)
+
+         _SET_DIAGNOSTIC_(self%id_fZIO3c,fZIO3c)
+
+         _SET_DIAGNOSTIC_(self%id_fZIRDc,fZIRDc)
+         _SET_DIAGNOSTIC_(self%id_fZIRDn,fZIRDn)
+         _SET_DIAGNOSTIC_(self%id_fZIRDp,fZIRDp)
+
+      ! Leave spatial loops (if any)
+      _LOOP_END_
+
+   end subroutine do_legacy
+
+   subroutine do_quota(self,_ARGUMENTS_DO_)
+
+      class (type_ersem_mesozooplankton),intent(in) :: self
+      _DECLARE_ARGUMENTS_DO_
+
       integer  :: iprey,istate
       real(rk) :: ETW,eO2mO2
       real(rk) :: c,cP
@@ -509,12 +896,8 @@ contains
             end if
 
             ! Source equation for carbon in biomass (NB cannibalism is handled as part of predation formulation)
-            if (self%isw_egest_quota == 1) then
-               ! Avoid cancellation of the split returns at zero assimilation.
-               SZIc = self%pu*rug - rd - rrs
-            else
-               SZIc = rug - fZIRDc - fZIRPc - fZIO3c
-            end if
+            ! Avoid cancellation of the split returns at zero assimilation.
+            SZIc = self%pu*rug - rd - rrs
 
             ! Carbon flux to labile dissolved, refractory dissolved, and particulate organic matter.
             _SET_ODE_(self%id_R1c, + fZIRDc * self%R1R2)
@@ -542,22 +925,13 @@ contains
             ! Cap only gut returns. Mortality draws on tracked biomass.
             ! Debit the unsplit total to avoid roundoff when egestion equals intake.
             ! Phosphorus loss to dissolved and particulate organic matter.
-            if (self%isw_egest_quota == 1) then
-               ingested_p = sum(sprey*preypP)
-               fZIRIp = min(ret*self%qpc, ingested_p) + rd*self%qpc
-               fZIRDp = fZIRIp*min(1._rk,self%pe_R1*self%xR1p)
-            else
-               fZIRIp = (fZIRDc + fZIRPc) * self%qpc
-               fZIRDp = min(fZIRIp, fZIRDc * self%qpc * self%xR1p)
-            end if
+            ingested_p = sum(sprey*preypP)
+            fZIRIp = min(ret*self%qpc, ingested_p) + rd*self%qpc
+            fZIRDp = fZIRIp*min(1._rk,self%pe_R1*self%xR1p)
             fZIRPp = fZIRIp - fZIRDp
 
             ! Source equation for phosphorus in biomass
-            if (self%isw_egest_quota == 1) then
-               SZIp = ingested_p - fZIRIp
-            else
-               SZIp = sum(sprey*preypP) - fZIRPp - fZIRDp
-            end if
+            SZIp = ingested_p - fZIRIp
 
             ! Phosphorus flux to dissolved and particulate organic matter.
             if (self%isw_dom_cnp == 1) then
@@ -573,22 +947,13 @@ contains
             ! -------------------------------
 
             ! Nitrogen loss to dissolved and particulate organic matter.
-            if (self%isw_egest_quota == 1) then
-               ingested_n = sum(sprey*preynP)
-               fZIRIn = min(ret*self%qnc, ingested_n) + rd*self%qnc
-               fZIRDn = fZIRIn*min(1._rk,self%pe_R1*self%xR1n)
-            else
-               fZIRIn = (fZIRDc + fZIRPc) * self%qnc
-               fZIRDn = min(fZIRIn, fZIRDc * self%qnc * self%xR1n)
-            end if
+            ingested_n = sum(sprey*preynP)
+            fZIRIn = min(ret*self%qnc, ingested_n) + rd*self%qnc
+            fZIRDn = fZIRIn*min(1._rk,self%pe_R1*self%xR1n)
             fZIRPn = fZIRIn - fZIRDn
 
             ! Source equation for nitrogen in biomass
-            if (self%isw_egest_quota == 1) then
-               SZIn = ingested_n - fZIRIn
-            else
-               SZIn = sum(sprey*preynP) - fZIRPn - fZIRDn
-            end if
+            SZIn = ingested_n - fZIRIn
 
             ! Nitrogen flux to dissolved and particulate organic matter.
             if (self%isw_dom_cnp == 1) then
@@ -626,17 +991,12 @@ contains
 
             ! Compute excess carbon flux, given that the maximum realizable carbon flux needs to be balanced
             ! by corresponding nitrogen and phosphorus fluxes to maintain constant stoichiometry.
-            if (self%isw_egest_quota == 1) then
-               ! Retain the small net rate directly when almost all C is returned.
-               limited_c = min(SZIc, SZIp/self%qpc, SZIn/self%qnc)
-               excess_c = SZIc - limited_c
-               SZIc = limited_c
-               ! Include both particulate carbon credits in the feeding diagnostic.
-               fZIRPc = fZIRPc + excess_c
-            else
-               excess_c = max(max(SZIc - SZIp/self%qpc,SZIc - SZIn/self%qnc),0._rk)
-               SZIc = SZIc - excess_c
-            end if
+            ! Retain the small net rate directly when almost all C is returned.
+            limited_c = min(SZIc, SZIp/self%qpc, SZIn/self%qnc)
+            excess_c = SZIc - limited_c
+            SZIc = limited_c
+            ! Include both particulate carbon credits in the feeding diagnostic.
+            fZIRPc = fZIRPc + excess_c
             _SET_ODE_(self%id_c,SZIc)
             _SET_ODE_(self%id_RPc,excess_c)
 
@@ -750,6 +1110,6 @@ contains
       ! Leave spatial loops (if any)
       _LOOP_END_
 
-   end subroutine do
+   end subroutine do_quota
 
 end module

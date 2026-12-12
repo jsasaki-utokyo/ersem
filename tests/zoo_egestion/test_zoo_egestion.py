@@ -1,4 +1,4 @@
-"""One predator in a closed PyFABM cell. All food and recipients are passive."""
+"""Zooplankton in a closed PyFABM cell with passive B1, P2 and recipients."""
 from pathlib import Path
 
 import numpy as np
@@ -15,14 +15,17 @@ POOR = (10., 0.02993, 0.001)
 RICH = (10., 0.2, 0.015)
 
 
-def cell(path, zoo, switch=1, lib=LIB, stock=(0., 0., 0.), food=POOR,
-         mixed=False, dom=1, swap=None, **params):
+def passive_pools(dom):
     instances = {key: dict(model="tracer") for key in ("TA", "O2o", "O3c", "N1p", "N4n")}
     for pool in ("R1", "R2", "R6", "B1", "P2"):
         comp = "cnps" if pool == "R6" else "cnp"
         if pool == "R2" and not dom:
             comp = "c"
         instances[pool] = dict(model="ersem/pelagic_base", parameters=dict(composition=comp))
+    return instances
+
+
+def add_predator(instances, zoo, switch, mixed=False, dom=1, swap=None, **params):
     links = {key: key+"/c" for key in ("O2o", "O3c", "N1p", "N4n")}
     links.update(alkalinity_expressed_as_mole_equivalent="TA/c", RP="R6", prey1="B1")
     for pool in ("R1", "R2"):
@@ -36,7 +39,7 @@ def cell(path, zoo, switch=1, lib=LIB, stock=(0., 0., 0.), food=POOR,
                qnc=QUOTA["n"], qpc=QUOTA["p"], urB1_O2=0.0833, gutdiss=0.5,
                c0=0.0033, xR1n=0.8, xR1p=1.2, nprey=1, suprey1=1.,
                isw_dom_cnp=dom, isw_o2lim=0, isw_ledger=1)
-    if zoo == "Z6":
+    if zoo in ("Z5", "Z6"):
         kind = "microzooplankton"
         par.update(stempn=0.5, stempp=0.5)
     else:
@@ -49,24 +52,36 @@ def cell(path, zoo, switch=1, lib=LIB, stock=(0., 0., 0.), food=POOR,
         par.update(isw_egest_quota=switch)
     par.update(params)
     instances[zoo] = dict(model="ersem/"+kind, parameters=par, coupling=links)
+
+
+def start_cell(path, lib, instances, stocks, shape=()):
     yaml_path = path / "fabm.yaml"
     yaml_path.write_text(yaml.safe_dump(dict(instances=instances)))
-    model = pyfabm.Model(str(yaml_path), libname=lib)
+    model = pyfabm.Model(str(yaml_path), libname=lib, shape=shape)
+    if model.fabm.variable_bottom_index:
+        model.bottom_index = 1
     forcing = dict(temperature=20., fractional_saturation_of_oxygen=1., cell_thickness=1.)
     for dep in model.dependencies:
         if dep.name in forcing:
             dep.value = forcing[dep.name]
     for d in model.diagnostic_variables:
-        if d.name.startswith(zoo+"/"):
+        if d.name.startswith(("Z4/", "Z5/", "Z6/")):
             d.save = True
     model.cell_thickness = 1.
     assert model.start(), pyfabm.getError()
     initial = {"O2o/c": 198.25, "TA/c": 2300., "O3c/c": 2000.}
-    for pool, values in [(zoo, stock), ("B1", food), ("P2", RICH)]:
+    for pool, values in stocks.items():
         initial.update({pool+"/"+x: v for x, v in zip("cnp", values)})
     for v in model.interior_state_variables:
         v.value = initial.get(v.name, 0.)
     return model
+
+
+def cell(path, zoo, switch=1, lib=LIB, stock=(0., 0., 0.), food=POOR,
+         mixed=False, dom=1, swap=None, **params):
+    instances = passive_pools(dom)
+    add_predator(instances, zoo, switch, mixed, dom, swap, **params)
+    return start_cell(path, lib, instances, {zoo: stock, "B1": food, "P2": RICH})
 
 
 def rates(model, zoo):
@@ -117,6 +132,39 @@ def test_legacy_bytes(tmp_path, zoo, stock, food, mixed, dom):
     reference = snapshot(BASE, None)
     assert snapshot(LIB, None) == reference
     assert snapshot(LIB, 0) == reference
+    assert snapshot(LIB, 1) == snapshot(str(BUILD / "previous"), 1)
+
+
+@pytest.mark.parametrize("reference,ref_switch,lib,switch,shape", [
+    ("release_baseline", None, "release_zoo", None, (1, 1)),
+    ("release_baseline", None, "release_zoo", 0, (1, 1)),
+    ("previous", 1, "zoo", 1, ()),
+], ids=["release-default", "release-zero", "debug-one"])
+def test_grazing_trajectory_bytes(tmp_path, reference, ref_switch, lib, switch, shape):
+    # One box, one layer. Each predator grazes B1, P2 and itself.
+    stocks = dict(B1=POOR, P2=RICH, Z4=(3.7,), Z5=(1.9, .023, .0017),
+                  Z6=(.85, .014, .0006))
+
+    def trajectory(name, mode):
+        instances = passive_pools(dom=1)
+        for zoo, preference in zip(("Z4", "Z5", "Z6"), (.85, .42, .13)):
+            add_predator(instances, zoo, mode, mixed=True, suprey2=preference, isw_o2lim=1)
+        model = start_cell(tmp_path, str(BUILD / name), instances, stocks, shape)
+        names = [v.name for v in model.interior_state_variables]
+        for step in range(24):
+            src = model.get_sources(t=step*60.)[0]
+            for zoo in ("Z4", "Z5", "Z6"):
+                for prey in (1, 2):
+                    assert model.diagnostic_variables[f"{zoo}/fprey{prey}c"].value.item() > 0.
+            model.interior_state += 60.*src
+            assert np.isfinite(src).all() and np.isfinite(model.interior_state).all()
+            assert model.interior_state.min() >= 0.
+            for field, array in [("tendency", src), ("state", model.interior_state)]:
+                for key, value in zip(names, array):
+                    yield step, field, key, value.tobytes()
+
+    expected = list(trajectory(reference, ref_switch))
+    assert list(trajectory(lib, switch)) == expected
 
 
 @BOTH
