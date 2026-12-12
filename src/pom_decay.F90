@@ -54,6 +54,8 @@ module ersem_pom_decay
 
       ! DOM targets for autolysis products
       type (type_state_variable_id) :: id_R1c, id_R2c, id_R3c
+      integer :: isw_dom_cnp
+      type(type_state_variable_id) :: id_R2n, id_R2p, id_R3n, id_R3p
       type (type_state_variable_id) :: id_R1n, id_R1p
 
       ! Inorganic pools (for direct oxidation pathway)
@@ -110,6 +112,14 @@ contains
       call self%get_parameter(self%f_G3, 'f_G3', '-', &
          'semi-refractory fraction (to R3)', default=0.10_rk)
 
+      call self%get_parameter(self%isw_dom_cnp, 'isw_dom_cnp', '-', &
+         'route explicit dissolved organic N and P', default=0, minimum=0, maximum=1)
+      if (self%isw_dom_cnp == 1) then
+         if (.not. (min(self%f_G1,self%f_G2,self%f_G3) >= 0._rk .and. &
+             abs(self%f_G1+self%f_G2+self%f_G3-1._rk) <= 8*epsilon(1._rk))) &
+            call self%fatal_error('initialize', 'CNP requires nonnegative G fractions summing to 1')
+      end if
+
       ! --- Common parameters ---
       call self%get_parameter(self%q10, 'q10', '-', &
          'Q10 temperature coefficient', default=2.0_rk)
@@ -150,9 +160,9 @@ contains
       call self%register_state_dependency(self%id_RPc, 'RPc', 'mg C/m^3', &
          'particulate organic carbon')
       call self%register_state_dependency(self%id_RPn, 'RPn', 'mmol N/m^3', &
-         'particulate organic nitrogen', required=.false.)
+         'particulate organic nitrogen', required=self%isw_dom_cnp == 1)
       call self%register_state_dependency(self%id_RPp, 'RPp', 'mmol P/m^3', &
-         'particulate organic phosphorus', required=.false.)
+         'particulate organic phosphorus', required=self%isw_dom_cnp == 1)
       call self%register_state_dependency(self%id_RPs, 'RPs', 'mmol Si/m^3', &
          'particulate organic silicate', required=.false.)
       call self%register_state_dependency(self%id_RPf, 'RPf', 'umol Fe/m^3', &
@@ -166,10 +176,16 @@ contains
       call self%register_state_dependency(self%id_R3c, 'R3c', 'mg C/m^3', &
          'semi-refractory dissolved organic carbon')
       call self%register_state_dependency(self%id_R1n, 'R1n', 'mmol N/m^3', &
-         'labile dissolved organic nitrogen', required=.false.)
+         'labile dissolved organic nitrogen', required=self%isw_dom_cnp == 1)
       call self%register_state_dependency(self%id_R1p, 'R1p', 'mmol P/m^3', &
-         'labile dissolved organic phosphorus', required=.false.)
+         'labile dissolved organic phosphorus', required=self%isw_dom_cnp == 1)
 
+      if (self%isw_dom_cnp == 1) then
+         call self%register_state_dependency(self%id_R2n, 'R2n', 'mmol N/m^3', 'semi-labile DON')
+         call self%register_state_dependency(self%id_R2p, 'R2p', 'mmol P/m^3', 'semi-labile DOP')
+         call self%register_state_dependency(self%id_R3n, 'R3n', 'mmol N/m^3', 'refractory DON')
+         call self%register_state_dependency(self%id_R3p, 'R3p', 'mmol P/m^3', 'refractory DOP')
+      end if
       ! --- Inorganic pools ---
       call self%register_state_dependency(self%id_O2o, 'O2o', 'mmol O_2/m^3', &
          'dissolved oxygen')
@@ -205,6 +221,14 @@ contains
    ! jsasaki 2026-11-30: reject a particulate donor without a dissolved Si receiver.
    subroutine after_coupling(self)
       class(type_ersem_pom_decay), intent(inout) :: self
+
+      ! Direct oxidation needs both inorganic receivers even on Si-free particles.
+      if (self%isw_dom_cnp == 1) then
+         if (self%id_N4n%link%target%presence /= presence_internal) &
+            call self%fatal_error('after_coupling', 'CNP requires N4n for direct oxidation')
+         if (self%id_N1p%link%target%presence /= presence_internal) &
+            call self%fatal_error('after_coupling', 'CNP requires N1p for direct oxidation')
+      end if
 
       if (.not. self%si_separate) return
       self%opal_coupled = self%id_RPs%link%target%presence /= presence_external_optional
@@ -280,8 +304,12 @@ contains
             fOx_n  = k_ox_eff  * RPn
             fDecomp_n = fAut_n + fOx_n
             _SET_ODE_(self%id_RPn, -fDecomp_n)
-            ! Autolysis N → R1 (DOM-N) if coupled, else → NH4
-            if (_AVAILABLE_(self%id_R1n)) then
+            ! In CNP mode the donor composition follows the carbon split.
+            if (self%isw_dom_cnp == 1) then
+               _SET_ODE_(self%id_R1n, fAut_n * self%f_G1)
+               _SET_ODE_(self%id_R2n, fAut_n * self%f_G2)
+               _SET_ODE_(self%id_R3n, fAut_n * self%f_G3)
+            else if (_AVAILABLE_(self%id_R1n)) then
                _SET_ODE_(self%id_R1n, +fAut_n)
             else
                if (_AVAILABLE_(self%id_N4n)) _SET_ODE_(self%id_N4n, +fAut_n)
@@ -299,7 +327,11 @@ contains
             fAut_p = k_aut_eff * RPp
             fOx_p  = k_ox_eff  * RPp
             _SET_ODE_(self%id_RPp, -(fAut_p + fOx_p))
-            if (_AVAILABLE_(self%id_R1p)) then
+            if (self%isw_dom_cnp == 1) then
+               _SET_ODE_(self%id_R1p, fAut_p * self%f_G1)
+               _SET_ODE_(self%id_R2p, fAut_p * self%f_G2)
+               _SET_ODE_(self%id_R3p, fAut_p * self%f_G3)
+            else if (_AVAILABLE_(self%id_R1p)) then
                _SET_ODE_(self%id_R1p, +fAut_p)
             else
                if (_AVAILABLE_(self%id_N1p)) _SET_ODE_(self%id_N1p, +fAut_p)

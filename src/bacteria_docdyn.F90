@@ -19,6 +19,8 @@ module ersem_bacteria_docdyn
       ! Variables
       type (type_state_variable_id) :: id_O3c, id_O2o, id_TA, id_N3n
       type (type_state_variable_id) :: id_R1c, id_R2c, id_R3c
+      integer :: isw_dom_cnp
+      type(type_state_variable_id) :: id_R2n, id_R2p, id_R3n, id_R3p
       type (type_state_variable_id) :: id_R1p
       type (type_state_variable_id) :: id_R1n
       type (type_state_variable_id) :: id_N1p,id_N4n,id_N7f,id_N6
@@ -53,9 +55,15 @@ module ersem_bacteria_docdyn
       real(rk) :: frB1R3
       real(rk) :: DeniX,reoX,omroX,omonX,chN3oX
       integer  :: denit
+      ! CNP products. Component order is N, P in mmol per mg C.
+      real(rk) :: overflow_q(2)
+      type(type_diagnostic_variable_id) :: id_fR2B1n, id_fR2B1p, id_fR3B1n, id_fR3B1p
+      type(type_diagnostic_variable_id) :: id_fB1R2n, id_fB1R2p, id_fB1R3n, id_fB1R3p
+      type(type_diagnostic_variable_id) :: id_overflow_c, id_overflow_n, id_overflow_p
+      real(rk) :: alpha_SL
       ! 5c first-order DOC processing (R1, R2, R3).
       integer :: isw_dom_proc
-      real(rk) :: k_dom(3), q10_dom, alpha_SL
+      real(rk) :: k_dom(3), q10_dom
       type(ok_params) :: dom_pathways
       type(type_diagnostic_variable_id) :: id_dom_proc_U, id_dom_proc_Facc, id_dom_proc_theta
       !---> jsasaki 2026-11-26: rev53 B1 (part B, design_b 2.2): O2-law mask (bit 1 T temperature law, 2 U uptake limiter after the substrate cap, 4 Y yield, 8 R rest respiration and withheld maintenance), default 0
@@ -117,6 +125,8 @@ contains
       call self%get_parameter(self%qnB1cX,  'qnc',     'mmol N/mg C','maximum nitrogen to carbon ratio')
       call self%get_parameter(self%urB1_O2X,'ur_O2',   'mmol O_2/mg C','oxygen consumed per carbon respired')
       call self%get_parameter(self%denit,   'denit',   '-',           'denitrification switch (0: off, 1: on)',default=0,minimum=0,maximum=1)
+      call self%get_parameter(self%isw_dom_cnp, 'isw_dom_cnp', '-', &
+         'route explicit dissolved organic N and P', default=0, minimum=0, maximum=1)
       call self%get_parameter(self%isw_dom_proc, 'isw_dom_proc', '-', &
          'DOC processing (0 legacy, 1 first-order aerobic)', default=0, minimum=0, maximum=1)
       if (self%isw_dom_proc == 1 .and. self%denit == 1) &
@@ -177,6 +187,12 @@ contains
 
       ! Register links to semi-labile dissolved organic matter pools.
       call self%register_state_dependency(self%id_R2c,'R2c','mg C/m^3','semi-labile dissolved organic carbon')
+      if (self%isw_dom_cnp == 1) then
+         call self%register_state_dependency(self%id_R2n, 'R2n', 'mmol N/m^3', 'semi-labile DON')
+         call self%register_state_dependency(self%id_R2p, 'R2p', 'mmol P/m^3', 'semi-labile DOP')
+         call self%register_state_dependency(self%id_R3n, 'R3n', 'mmol N/m^3', 'refractory DON')
+         call self%register_state_dependency(self%id_R3p, 'R3p', 'mmol P/m^3', 'refractory DOP')
+      end if
 
       ! Register links to particulate organic matter pools.
       call self%get_parameter(self%nRP,'nRP','','number of substrates',default=0)
@@ -213,6 +229,14 @@ contains
       call self%get_parameter(self%rR3B1X,'rR3','-','fraction of semi-refractory DOC available to bacteria')
       call self%get_parameter(self%frB1R3,'frR3','-','fraction of activity respiration converted to semi-refractory DOC')
       if (self%isw_dom_proc == 1) call initialize_dom_proc(self)
+      if (self%isw_dom_cnp == 1) call initialize_dom_cnp(self)
+      if (self%isw_dom_cnp == 1 .or. self%isw_dom_proc == 1) then
+         call self%get_parameter(self%alpha_SL, 'alpha_SL', '-', &
+            'fraction of persistent DOC product entering R2', &
+            default=merge(0.5_rk, 0._rk, self%isw_dom_cnp == 1))
+         if (.not. (self%alpha_SL >= 0._rk .and. self%alpha_SL <= 1._rk)) &
+            call self%fatal_error('initialize', 'alpha_SL must be in [0, 1]')
+      end if
 
       ! Register links to external total dissolved inorganic carbon, dissolved oxygen pools
       call self%register_state_dependency(self%id_O3c,'O3c','mmol C/m^3','carbon dioxide')
@@ -289,6 +313,98 @@ contains
       end if
    end subroutine
 
+   subroutine initialize_dom_cnp(self)
+      class(type_ersem_bacteria_docdyn), intent(inout), target :: self
+
+      call self%get_parameter(self%overflow_q(1), 'overflow_qn', 'mmol N/mg C', &
+         'quota-stress overflow N quota', default=1._rk/(21.6_rk*CMass))
+      call self%get_parameter(self%overflow_q(2), 'overflow_qp', 'mmol P/mg C', &
+         'quota-stress overflow P quota', default=1._rk/(300._rk*CMass))
+      if (.not. all(ieee_is_finite(self%overflow_q)) .or. any(self%overflow_q < 0._rk)) &
+         call self%fatal_error('initialize', 'overflow_qn and overflow_qp must be finite and nonnegative')
+      if (.not. ieee_is_finite(self%frB1R3) .or. self%frB1R3 < 0._rk) &
+         call self%fatal_error('initialize', 'CNP requires finite nonnegative frR3')
+
+      call self%register_diagnostic_variable(self%id_fR2B1n, 'fR2B1n', 'mmol N/m^3/d', &
+         'DON uptake from R2')
+      call self%register_diagnostic_variable(self%id_fR2B1p, 'fR2B1p', 'mmol P/m^3/d', &
+         'DOP uptake from R2')
+      call self%register_diagnostic_variable(self%id_fB1R2n, 'fB1R2n', 'mmol N/m^3/d', &
+         'DON release to R2')
+      call self%register_diagnostic_variable(self%id_fB1R2p, 'fB1R2p', 'mmol P/m^3/d', &
+         'DOP release to R2')
+      call self%register_diagnostic_variable(self%id_fR3B1n, 'fR3B1n', 'mmol N/m^3/d', &
+         'DON uptake from R3')
+      call self%register_diagnostic_variable(self%id_fR3B1p, 'fR3B1p', 'mmol P/m^3/d', &
+         'DOP uptake from R3')
+      call self%register_diagnostic_variable(self%id_fB1R3n, 'fB1R3n', 'mmol N/m^3/d', &
+         'DON release to R3')
+      call self%register_diagnostic_variable(self%id_fB1R3p, 'fB1R3p', 'mmol P/m^3/d', &
+         'DOP release to R3')
+      call self%register_diagnostic_variable(self%id_overflow_c, 'overflow_c', 'mg C/m^3/d', &
+         'quota-stress DOC release to R2')
+      call self%register_diagnostic_variable(self%id_overflow_n, 'overflow_n', 'mmol N/m^3/d', &
+         'quota-stress DON release to R2')
+      call self%register_diagnostic_variable(self%id_overflow_p, 'overflow_p', 'mmol P/m^3/d', &
+         'quota-stress DOP release to R2')
+   end subroutine initialize_dom_cnp
+
+   ! Apply R2/R3 transfers at the current FABM point for either processing law.
+   subroutine transfer_dom_np(self, _ARGUMENTS_LOCAL_, rate_sl, rate_r, product_sl, product_r, &
+                              overflow_c, stock, mortality, exchange)
+      class(type_ersem_bacteria_docdyn), intent(in) :: self
+      ! _DECLARE_ARGUMENTS_LOCAL_ provides a read-only cache. Here we also write sources.
+      type(type_interior_cache), intent(inout) :: cache
+#ifdef _INTERIOR_IS_VECTORIZED_
+      integer, intent(in) :: _I_
+#ifdef _HORIZONTAL_IS_VECTORIZED_
+      integer, intent(in) :: _J_
+#endif
+#endif
+      real(rk), intent(in) :: rate_sl, rate_r, product_sl, product_r, overflow_c
+      real(rk), intent(in) :: stock(2), mortality, exchange(2)
+      real(rk), parameter :: q_sl(2) = [19._rk, 1._rk]/(209._rk*CMass)
+      real(rk), parameter :: q_r(2) = [45._rk, 1._rk]/(759._rk*CMass)
+      real(rk) :: u_sl(2), u_r(2), e_sl(2), e_r(2), available(2), demand(2), scale(2), overflow(2)
+
+      _GET_(self%id_R2n,u_sl(1))
+      _GET_(self%id_R2p,u_sl(2))
+      _GET_(self%id_R3n,u_r(1))
+      _GET_(self%id_R3p,u_r(2))
+      u_sl = rate_sl*u_sl
+      u_r = rate_r*u_r
+
+      ! Budget prognostic stocks over one day, after mortality and inorganic losses.
+      ! Persistent products share each scarce nutrient proportionally. Overflow is last.
+      available = max(0._rk, stock/onedayX - mortality*stock - max(0._rk, exchange))
+      demand = product_sl*q_sl + product_r*q_r
+      scale = 1._rk
+      where (demand > available) scale = available/demand
+      e_sl = product_sl*q_sl*scale
+      e_r = product_r*q_r*scale
+      overflow = min(overflow_c*self%overflow_q, max(0._rk, available-demand))
+      e_sl = e_sl + overflow
+
+      _SET_ODE_(self%id_R2n, e_sl(1) - u_sl(1))
+      _SET_ODE_(self%id_R2p, e_sl(2) - u_sl(2))
+      _SET_ODE_(self%id_R3n, e_r(1) - u_r(1))
+      _SET_ODE_(self%id_R3p, e_r(2) - u_r(2))
+      _SET_ODE_(self%id_n, u_sl(1) + u_r(1) - e_sl(1) - e_r(1))
+      _SET_ODE_(self%id_p, u_sl(2) + u_r(2) - e_sl(2) - e_r(2))
+
+      _SET_DIAGNOSTIC_(self%id_fR2B1n, u_sl(1))
+      _SET_DIAGNOSTIC_(self%id_fR2B1p, u_sl(2))
+      _SET_DIAGNOSTIC_(self%id_fR3B1n, u_r(1))
+      _SET_DIAGNOSTIC_(self%id_fR3B1p, u_r(2))
+      _SET_DIAGNOSTIC_(self%id_fB1R2n, e_sl(1))
+      _SET_DIAGNOSTIC_(self%id_fB1R2p, e_sl(2))
+      _SET_DIAGNOSTIC_(self%id_fB1R3n, e_r(1))
+      _SET_DIAGNOSTIC_(self%id_fB1R3p, e_r(2))
+      _SET_DIAGNOSTIC_(self%id_overflow_c, overflow_c)
+      _SET_DIAGNOSTIC_(self%id_overflow_n, overflow(1))
+      _SET_DIAGNOSTIC_(self%id_overflow_p, overflow(2))
+   end subroutine transfer_dom_np
+
    subroutine initialize_dom_proc(self)
       class(type_ersem_bacteria_docdyn), intent(inout), target :: self
 
@@ -302,8 +418,6 @@ contains
          default=2.03933_rk)
       call self%get_parameter(self%dom_pathways%k_o2, 'K_O2_dom', 'mmol O_2/m^3', &
          'oxygen half-saturation for DOC processing', default=3._rk)
-      call self%get_parameter(self%alpha_SL, 'alpha_SL', '-', &
-         'fraction of persistent DOC product entering R2', default=0._rk)
 
       if (.not. all(ieee_is_finite(self%k_dom)) .or. any(self%k_dom < 0._rk)) &
          call self%fatal_error('initialize', 'k_L, k_SL and k_R must be finite and nonnegative')
@@ -311,8 +425,6 @@ contains
          call self%fatal_error('initialize', 'q10_dom must be finite and positive')
       if (.not. ieee_is_finite(self%dom_pathways%k_o2) .or. self%dom_pathways%k_o2 <= 0._rk) &
          call self%fatal_error('initialize', 'K_O2_dom must be finite and positive')
-      if (.not. (self%alpha_SL >= 0._rk .and. self%alpha_SL <= 1._rk)) &
-         call self%fatal_error('initialize', 'alpha_SL must be in [0, 1]')
       if (.not. ieee_is_finite(self%frB1R3) .or. self%frB1R3 < 0._rk) &
          call self%fatal_error('initialize', '5c requires finite nonnegative frR3')
 
@@ -337,7 +449,7 @@ contains
       real(rk) :: qpB1c,qnB1c
       real(rk) :: etB1,eO2B1
       real(rk) :: sB1RD,sutB1,rumB1,sugB1,rugB1,rraB1,fB1O3c
-      real(rk) :: sB1R2,fB1R2c,fB1R3c,fB1RDc
+      real(rk) :: sB1R2,fB1R2c,fB1R3c,fB1RDc,product_sl
       real(rk) :: netb1,bgeff
       real(rk) :: fB1N1p,fR1B1p,fB1RDp
       real(rk) :: fB1NIn,fR1B1n,fB1RDn
@@ -392,8 +504,13 @@ contains
             _GET_(self%id_RPp(iRP),RPpP(iRP))
          end do
 
-         qpB1c = B1p/B1c
-         qnB1c = B1n/B1c
+         if (self%isw_dom_cnp == 1 .and. B1c <= 0._rk) then
+            qpB1c = self%qpB1cX
+            qnB1c = self%qnB1cX
+         else
+            qpB1c = B1p/B1c
+            qnB1c = B1n/B1c
+         end if
 
         if (self%denit == 1) then   
             _GET_(self%id_N3n,N3n)
@@ -428,19 +545,23 @@ contains
 
 !..Actual uptake
 
-      ! rugB1 = MIN(rumB1,rutB1)
-      ! specific in substrate concentration:
-
-      totsubst = R1cP+R2cP*self%rR2B1X+R3cP*self%rR3B1X+sum(RPcP*self%sRPR1/sutB1)
-      ! Jorn: check whether total substrate>0 to prevent NaNs
-      if (totsubst>0.0_rk) then
-         sugB1 = rumB1/max(rumB1/sutB1,totsubst)
-      else
-         sugB1 = 0.0_rk
-      end if
-            ! = MIN(rumB1,rutB1)=MIN(rumB1/(R1cP+R2cP*rR2B1X,sutB1) avoid pot. div. by 0
-      fRPB1c = sugB1*RPcP*self%sRPR1/sutB1
-      rugB1 = sugB1*(R1cP+R2cP*self%rR2B1X+R3cP*self%rR3B1X)+sum(fRPB1c)
+         ! Keep the legacy arithmetic when CNP is off. In CNP a closed cap
+         ! disables both DOM and the cap-normalized POM pathway.
+         sugB1 = 0._rk
+         if (self%isw_dom_cnp == 1 .and. sutB1 <= 0._rk) then
+            fRPB1c = 0._rk
+            fRPB1n = 0._rk
+            fRPB1p = 0._rk
+         else
+            totsubst = R1cP+R2cP*self%rR2B1X+R3cP*self%rR3B1X+sum(RPcP*self%sRPR1/sutB1)
+            if (totsubst > 0._rk) then
+               sugB1 = rumB1/max(rumB1/sutB1,totsubst)
+            end if
+            fRPB1c = sugB1*RPcP*self%sRPR1/sutB1
+            fRPB1n = sugB1*RPnP*self%sRPR1/sutB1
+            fRPB1p = sugB1*RPpP*self%sRPR1/sutB1
+         end if
+         rugB1 = sugB1*(R1cP+R2cP*self%rR2B1X+R3cP*self%rR3B1X)+sum(fRPB1c)
 
 !..Respiration :
 
@@ -458,6 +579,11 @@ contains
          fB1R2c=sB1R2*B1cP
          fB1R3c=self%frB1R3*rraB1
          fB1RDc = fB1R1c + fB1R2c + fB1R3c
+         if (self%isw_dom_cnp == 1) then
+            product_sl = self%alpha_SL*fB1R3c
+            fB1R2c = fB1R2c + product_sl
+            fB1R3c = (1._rk-self%alpha_SL)*fB1R3c
+         end if
 
 ! Denitrification implemented as in Sankar et al. (2008), doi.org/10.1016/j.ecolmodel.2018.01.016
      if (self%denit == 1) then      
@@ -554,7 +680,6 @@ contains
 
 !..Source equations
 
-         fRPB1p = sugB1*RPpP*self%sRPR1/sutB1
          _SET_ODE_(self%id_p, sum(fRPB1p))
          do iRP=1,self%nRP
             _SET_ODE_(self%id_RPp(iRP), - fRPB1p(iRP))
@@ -594,7 +719,6 @@ contains
 
 !..Source equations
 
-         fRPB1n = sugB1*RPnP*self%sRPR1/sutB1
          _SET_ODE_(self%id_n, sum(fRPB1n))
          do iRP=1,self%nRP
             _SET_ODE_(self%id_RPn(iRP), - fRPB1n(iRP))
@@ -614,6 +738,10 @@ contains
          _SET_DIAGNOSTIC_(self%id_fB1R1n, fB1RDn)
          _SET_DIAGNOSTIC_(self%id_fR1B1n, fR1B1n)
          _SET_DIAGNOSTIC_(self%id_fRPB1n, sum(fRPB1n))
+
+         if (self%isw_dom_cnp == 1) call transfer_dom_np(self, _ARGUMENTS_LOCAL_, &
+            sugB1*self%rR2B1X, sugB1*self%rR3B1X, product_sl, fB1R3c, sB1R2*B1cP, &
+            [B1nP,B1pP], sB1RD, [fB1NIn,fB1N1p])
 
       ! Leave spatial loops (if any)
       _LOOP_END_
@@ -636,7 +764,7 @@ contains
       real(rk) :: qpB1c,qnB1c
       real(rk) :: etB1,eO2B1
       real(rk) :: sB1RD,sutB1,rumB1,sugB1,rugB1,rraB1,fB1O3c
-      real(rk) :: sB1R2,fB1R2c,fB1R3c,fB1RDc
+      real(rk) :: sB1R2,fB1R2c,fB1R3c,fB1RDc,product_sl
       real(rk) :: netb1,bgeff
       real(rk) :: fB1N1p,fR1B1p,fB1RDp
       real(rk) :: fB1NIn,fR1B1n,fB1RDn
@@ -687,8 +815,13 @@ contains
             _GET_(self%id_RPp(iRP),RPpP(iRP))
          end do
 
-         qpB1c = B1p/B1c
-         qnB1c = B1n/B1c
+         if (self%isw_dom_cnp == 1 .and. B1c <= 0._rk) then
+            qpB1c = self%qpB1cX
+            qnB1c = self%qnB1cX
+         else
+            qpB1c = B1p/B1c
+            qnB1c = B1n/B1c
+         end if
 
         if (self%denit == 1) then   
             _GET_(self%id_N3n,N3n)
@@ -741,20 +874,24 @@ contains
 
 !..Actual uptake
 
-      ! rugB1 = MIN(rumB1,rutB1)
-      ! specific in substrate concentration:
-
-      totsubst = R1cP+R2cP*self%rR2B1X+R3cP*self%rR3B1X+sum(RPcP*self%sRPR1/sutB1)
-      ! Jorn: check whether total substrate>0 to prevent NaNs
-      if (totsubst>0.0_rk) then
-         sugB1 = rumB1/max(rumB1/sutB1,totsubst)
-         if (iand(self%o2law_mask, 2) /= 0) sugB1 = F_B*sugB1   ! jsasaki 2026-11-26: rev53 B1 bit 2
-      else
-         sugB1 = 0.0_rk
-      end if
-            ! = MIN(rumB1,rutB1)=MIN(rumB1/(R1cP+R2cP*rR2B1X,sutB1) avoid pot. div. by 0
-      fRPB1c = sugB1*RPcP*self%sRPR1/sutB1
-      rugB1 = sugB1*(R1cP+R2cP*self%rR2B1X+R3cP*self%rR3B1X)+sum(fRPB1c)
+         ! Keep the legacy arithmetic when CNP is off. In CNP a closed cap
+         ! disables both DOM and the cap-normalized POM pathway.
+         sugB1 = 0._rk
+         if (self%isw_dom_cnp == 1 .and. sutB1 <= 0._rk) then
+            fRPB1c = 0._rk
+            fRPB1n = 0._rk
+            fRPB1p = 0._rk
+         else
+            totsubst = R1cP+R2cP*self%rR2B1X+R3cP*self%rR3B1X+sum(RPcP*self%sRPR1/sutB1)
+            if (totsubst > 0._rk) then
+               sugB1 = rumB1/max(rumB1/sutB1,totsubst)
+               if (iand(self%o2law_mask, 2) /= 0) sugB1 = F_B*sugB1
+            end if
+            fRPB1c = sugB1*RPcP*self%sRPR1/sutB1
+            fRPB1n = sugB1*RPnP*self%sRPR1/sutB1
+            fRPB1p = sugB1*RPpP*self%sRPR1/sutB1
+         end if
+         rugB1 = sugB1*(R1cP+R2cP*self%rR2B1X+R3cP*self%rR3B1X)+sum(fRPB1c)
 
 !..Respiration :
 
@@ -780,6 +917,11 @@ contains
          fB1R2c=sB1R2*B1cP
          fB1R3c=self%frB1R3*rraB1
          fB1RDc = fB1R1c + fB1R2c + fB1R3c
+         if (self%isw_dom_cnp == 1) then
+            product_sl = self%alpha_SL*fB1R3c
+            fB1R2c = fB1R2c + product_sl
+            fB1R3c = (1._rk-self%alpha_SL)*fB1R3c
+         end if
 
 ! Denitrification implemented as in Sankar et al. (2008), doi.org/10.1016/j.ecolmodel.2018.01.016
      if (self%denit == 1) then      
@@ -876,7 +1018,6 @@ contains
 
 !..Source equations
 
-         fRPB1p = sugB1*RPpP*self%sRPR1/sutB1
          _SET_ODE_(self%id_p, sum(fRPB1p))
          do iRP=1,self%nRP
             _SET_ODE_(self%id_RPp(iRP), - fRPB1p(iRP))
@@ -916,7 +1057,6 @@ contains
 
 !..Source equations
 
-         fRPB1n = sugB1*RPnP*self%sRPR1/sutB1
          _SET_ODE_(self%id_n, sum(fRPB1n))
          do iRP=1,self%nRP
             _SET_ODE_(self%id_RPn(iRP), - fRPB1n(iRP))
@@ -936,6 +1076,10 @@ contains
          _SET_DIAGNOSTIC_(self%id_fB1R1n, fB1RDn)
          _SET_DIAGNOSTIC_(self%id_fR1B1n, fR1B1n)
          _SET_DIAGNOSTIC_(self%id_fRPB1n, sum(fRPB1n))
+
+         if (self%isw_dom_cnp == 1) call transfer_dom_np(self, _ARGUMENTS_LOCAL_, &
+            sugB1*self%rR2B1X, sugB1*self%rR3B1X, product_sl, fB1R3c, sB1R2*B1cP, &
+            [B1nP,B1pP], sB1RD, [fB1NIn,fB1N1p])
 
       ! Leave spatial loops (if any)
       _LOOP_END_
@@ -1058,6 +1202,9 @@ contains
          _SET_ODE_(self%id_N4n,exchange_n)
          _SET_ODE_(self%id_N1p,exchange_p)
          _SET_ODE_(self%id_TA,exchange_n - exchange_p)
+         if (self%isw_dom_cnp == 1) call transfer_dom_np(self, _ARGUMENTS_LOCAL_, &
+            rate(2), rate(3), product_sl, product_r, excretion, [n,p], mortality, &
+            [exchange_n,exchange_p])
 
          _SET_DIAGNOSTIC_(self%id_bgeff,bgeff)
          _SET_DIAGNOSTIC_(self%id_fB1O3c,resp)

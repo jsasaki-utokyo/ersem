@@ -40,6 +40,8 @@ module ersem_primary_producer
       type (type_state_variable_id) :: id_O3c,id_O2o,id_TA                  ! dissolved inorganic carbon, oxygen, total alkalinity
       type (type_state_variable_id) :: id_N1p,id_N3n,id_N4n,id_N5s,id_N7f   ! nutrients: phosphate, nitrate, ammonium, silicate, iron
       type (type_state_variable_id) :: id_R1c,id_R1p,id_R1n,id_R2c          ! dissolved organic carbon (R1: labile, R2: semi-labile)
+      integer :: isw_dom_cnp
+      type(type_state_variable_id) :: id_R2n, id_R2p
       type (type_state_variable_id) :: id_RPc,id_RPp,id_RPn,id_RPs,id_RPf   ! particulate organic carbon
       type (type_state_variable_id) :: id_L2c                               ! Free calcite (liths) - used by calcifiers only
 
@@ -94,6 +96,9 @@ module ersem_primary_producer
       real(rk) :: KsN, KsP
       real(rk) :: ctmi_a, ctmi_b   ! precomputed polynomial CTMI coefficients
       real(rk) :: pe_RP_lysis  ! minimum POM fraction of lysis products (jsasaki 2026-03-03)
+      real(rk) :: exud_qn, exud_qp
+      type(type_diagnostic_variable_id) :: id_fPIR2n, id_fPIR2p
+      type(type_diagnostic_variable_id) :: id_exud_cut_n, id_exud_cut_p
       real(rk) :: exc_R1       ! fraction of excreted carbon sent to R1 under docdyn
       logical :: use_Si, calcify, docdyn, cenh
 
@@ -281,6 +286,29 @@ contains
       if (.not.self%docdyn .and. self%exc_R1 /= 0._rk) &
          call self%fatal_error('initialize', 'nonzero exc_R1 requires docdyn=true')
       if (.not.self%docdyn) call self%get_parameter(self%R1R2,'R1R2','-','labile fraction of produced dissolved organic carbon')
+      call self%get_parameter(self%isw_dom_cnp, 'isw_dom_cnp', '-', &
+         'route explicit dissolved organic N and P', default=0, minimum=0, maximum=1)
+      if (self%isw_dom_cnp == 1) then
+         if (.not. self%docdyn) then
+            if (.not. (self%R1R2 >= 0._rk .and. self%R1R2 <= 1._rk)) &
+               call self%fatal_error('initialize', 'CNP requires R1R2 in [0,1]')
+         end if
+         call self%get_parameter(self%exud_qn, 'exud_qn', 'mmol N/mg C', &
+            'exudate nitrogen quota', default=1._rk/(21.6_rk*CMass))
+         call self%get_parameter(self%exud_qp, 'exud_qp', 'mmol P/mg C', &
+            'exudate phosphorus quota', default=1._rk/(300._rk*CMass))
+         if (.not. (min(self%exud_qn,self%exud_qp) >= 0._rk .and. &
+                    self%exud_qn <= huge(1._rk) .and. self%exud_qp <= huge(1._rk))) &
+            call self%fatal_error('initialize', 'exud_qn and exud_qp must be finite and nonnegative')
+         call self%register_diagnostic_variable(self%id_fPIR2n, 'fPIR2n', 'mmol N/m^3/d', &
+            'loss to semi-labile DON')
+         call self%register_diagnostic_variable(self%id_fPIR2p, 'fPIR2p', 'mmol P/m^3/d', &
+            'loss to semi-labile DOP')
+         call self%register_diagnostic_variable(self%id_exud_cut_n, 'exud_cut_n', 'mmol N/m^3/d', &
+            'exudate N withheld at quota floor')
+         call self%register_diagnostic_variable(self%id_exud_cut_p, 'exud_cut_p', 'mmol P/m^3/d', &
+            'exudate P withheld at quota floor')
+      end if
       call self%get_parameter(self%uB1c_O2,'uB1c_O2','mmol O_2/mg C','oxygen produced per unit of carbon fixed')
       call self%get_parameter(self%urB1_O2,'urB1_O2','mmol O_2/mg C','oxygen consumed per unit of carbon respired')
       if (use_iron) then
@@ -409,6 +437,10 @@ contains
 
       ! Register links to external semi-labile dissolved organic matter pool (sink for excretion and lysis).
       call self%register_state_dependency(self%id_R2c,'R2c','mg C/m^3','semi-labile dissolved organic carbon')
+      if (self%isw_dom_cnp == 1) then
+         call self%register_state_dependency(self%id_R2n, 'R2n', 'mmol N/m^3', 'semi-labile DON')
+         call self%register_state_dependency(self%id_R2p, 'R2p', 'mmol P/m^3', 'semi-labile DOP')
+      end if
 
       ! Register links to external particulate organic matter pools (sink for dead phytoplankton).
       ! At run-time, these can be coupled to any available pools (e.g., R4, R6, R8 in ERSEM)
@@ -597,7 +629,7 @@ contains
       real(rk) :: N7fP,f,fP,qfc
       real(rk) :: runf,rumf,misf
       real(rk) :: fN7PIf,fPIRPf
-      real(rk) :: fPIR1c,fPIR2c
+      real(rk) :: fPIR1c,fPIR2c,exud_c,exud,cut,r2_flux
       real(rk) :: pco2a3,cenh
       real(rk) :: RainR, t
       real(rk) :: cden   ! jsasaki 2026-11-28: aggregation_sinking.md 5.1
@@ -853,12 +885,13 @@ contains
          sPIRP = pe_RP*sdo
          fPIRPc = sPIRP*cP
 
+         if (self%isw_dom_cnp == 1) exud_c = max(0._rk, (seo + sea)*cP)
          if (self%docdyn) then
             ! Keep total producer loss independent of the excretion split.
             fPIR1c = (1._rk-pe_RP)*sdo*cP
             fPIR2c = (seo + sea)*cP
             fPIRDc = fPIR1c+fPIR2c
-            ! Excretion carries only carbon. R1 nitrogen and phosphorus come from lysis.
+            ! The same split applies to exudate nutrients in CNP mode.
             if (self%exc_R1 > 0._rk) then
                fPIR1c = fPIR1c + self%exc_R1*fPIR2c
                fPIR2c = (1._rk-self%exc_R1)*fPIR2c
@@ -999,6 +1032,14 @@ contains
             _SET_DIAGNOSTIC_(self%id_ledger_puptake_TA,  fN1PIp)
          end if
          _SET_ODE_(self%id_RPp,fPIRPp)
+         if (self%isw_dom_cnp == 1) then
+            call route_exudate(self, exud_c*self%exud_qp, pP-self%qplc*cP, &
+               sdo*pP, fN1PIp, fPIRDp, exud, r2_flux, cut)
+            _SET_ODE_(self%id_p, -exud)
+            _SET_ODE_(self%id_R2p, r2_flux)
+            _SET_DIAGNOSTIC_(self%id_fPIR2p, r2_flux)
+            _SET_DIAGNOSTIC_(self%id_exud_cut_p, cut)
+         end if
          _SET_ODE_(self%id_R1p,fPIRDp)
 
          ! Set Diagnostic
@@ -1066,6 +1107,14 @@ contains
             _SET_DIAGNOSTIC_(self%id_ledger_nuptake_TA,  fN3PIn-fN4PIn)
          end if
          _SET_ODE_(self%id_RPn,fPIRPn)
+         if (self%isw_dom_cnp == 1) then
+            call route_exudate(self, exud_c*self%exud_qn, nP-self%qnlc*cP, &
+               sdo*nP, fNIPIn, fPIRDn, exud, r2_flux, cut)
+            _SET_ODE_(self%id_n, -exud)
+            _SET_ODE_(self%id_R2n, r2_flux)
+            _SET_DIAGNOSTIC_(self%id_fPIR2n, r2_flux)
+            _SET_DIAGNOSTIC_(self%id_exud_cut_n, cut)
+         end if
          _SET_ODE_(self%id_R1n,fPIRDn)
 
          ! Set Diagnostic
@@ -1128,6 +1177,25 @@ contains
       _LOOP_END_
 
    end subroutine do
+
+   ! Limit each nutrient independently over one day. Reserve the minimum quota
+   ! and existing losses, without spending anticipated uptake or background stocks.
+   pure subroutine route_exudate(self, request, surplus, lysis, uptake, r1, exud, r2, cut)
+      class(type_ersem_primary_producer), intent(in) :: self
+      real(rk), intent(in) :: request, surplus, lysis, uptake
+      real(rk), intent(inout) :: r1
+      real(rk), intent(out) :: exud, r2, cut
+
+      exud = min(request, max(0._rk, surplus - lysis + min(0._rk, uptake)))
+      cut = request - exud
+      if (self%docdyn) then
+         r2 = (1._rk-self%exc_R1)*exud
+         r1 = r1 + self%exc_R1*exud
+      else
+         r2 = (1._rk-self%R1R2)*(r1 + exud)
+         r1 = self%R1R2*(r1 + exud)
+      end if
+   end subroutine route_exudate
 
    function get_sinking_rate(self,_ARGUMENTS_LOCAL_) result(SD)
       class (type_ersem_primary_producer),intent(in) :: self

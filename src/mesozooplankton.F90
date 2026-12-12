@@ -22,6 +22,8 @@ module ersem_mesozooplankton
       type (type_state_variable_id),allocatable,dimension(:) :: id_preyf_target
       type (type_state_variable_id)      :: id_O3c,id_O2o,id_L2c,id_TA
       type (type_state_variable_id)      :: id_R1c,id_R1p,id_R1n
+      integer :: isw_dom_cnp
+      type(type_state_variable_id) :: id_R2n, id_R2p
       type (type_state_variable_id)      :: id_R2c
       type (type_state_variable_id)      :: id_RPc,id_RPp,id_RPn,id_RPs
       type (type_state_variable_id)      :: id_N1p,id_N4n
@@ -142,6 +144,10 @@ contains
       call self%get_parameter(self%mort,   'mort',   '1/d',        'specific overwintering mortality')
 
       call self%get_parameter(self%R1R2,   'R1R2','-','labile fraction of produced dissolved organic carbon')
+      call self%get_parameter(self%isw_dom_cnp, 'isw_dom_cnp', '-', &
+         'route explicit dissolved organic N and P', default=0, minimum=0, maximum=1)
+      if (self%isw_dom_cnp == 1 .and. .not. (self%R1R2 >= 0._rk .and. self%R1R2 <= 1._rk)) &
+         call self%fatal_error('initialize', 'CNP requires R1R2 in [0,1]')
       call self%get_parameter(self%xR1p,   'xR1p','-','transfer of phosphorus to DOM, relative to POM',default=0._rk)
       call self%get_parameter(self%xR1n,   'xR1n','-','transfer of nitrogen to DOM, relative to POM',default=0._rk)
       call self%get_parameter(self%urB1_O2,'urB1_O2','mmol O_2/mg C','oxygen consumed per carbon respired')
@@ -243,6 +249,10 @@ contains
 
       ! Register links to external semi-labile dissolved organic matter pools.
       call self%register_state_dependency(self%id_R2c,'R2c','mg C/m^3','semi-labile dissolved organic carbon')
+      if (self%isw_dom_cnp == 1) then
+         call self%register_state_dependency(self%id_R2n, 'R2n', 'mmol N/m^3', 'semi-labile DON')
+         call self%register_state_dependency(self%id_R2p, 'R2p', 'mmol P/m^3', 'semi-labile DOP')
+      end if
 
       ! Register links to external particulate organic matter pools.
       call self%register_state_dependency(self%id_RPc,'RPc','mg C/m^3',   'particulate organic carbon')
@@ -530,7 +540,12 @@ contains
             SZIp = sum(sprey*preypP) - fZIRPp - fZIRDp
 
             ! Phosphorus flux to dissolved and particulate organic matter.
-            _SET_ODE_(self%id_R1p, + fZIRDp)
+            if (self%isw_dom_cnp == 1) then
+               _SET_ODE_(self%id_R1p, fZIRDp * self%R1R2)
+               _SET_ODE_(self%id_R2p, fZIRDp * (1._rk-self%R1R2))
+            else
+               _SET_ODE_(self%id_R1p, + fZIRDp)
+            end if
             _SET_ODE_(self%id_RPp, + fZIRPp)
 
             ! -------------------------------
@@ -546,7 +561,12 @@ contains
             SZIn = sum(sprey*preynP) - fZIRPn - fZIRDn
 
             ! Nitrogen flux to dissolved and particulate organic matter.
-            _SET_ODE_(self%id_R1n, + fZIRDn)
+            if (self%isw_dom_cnp == 1) then
+               _SET_ODE_(self%id_R1n, fZIRDn * self%R1R2)
+               _SET_ODE_(self%id_R2n, fZIRDn * (1._rk-self%R1R2))
+            else
+               _SET_ODE_(self%id_R1n, + fZIRDn)
+            end if
             _SET_ODE_(self%id_RPn, + fZIRPn)
 
             ! -------------------------------
