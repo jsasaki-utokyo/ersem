@@ -15,6 +15,7 @@ M = 12.011
 EXUD = dict(n=1/(21.6*M), p=1/(300*M))
 PRODUCT = {"R2": dict(n=19/(209*M), p=1/(209*M)),
            "R3": dict(n=45/(759*M), p=1/(759*M))}
+B1_EXCHANGE = {"n": "B1/fB1NIn", "p": "B1/fB1N1p"}
 POOLS = {"R1": (50, 0.9, 0.09), "R2": (40, 0.21, 0.034), "R3": (20, 0.17, 0.006),
          "R4": (10, 0.15, 0.02), "R6": (12, 0.08, 0.014), "R8": (19, 0.16, 0.009),
          "P1": (100, 0.9, 0.06), "B1": (10, 0.12, 0.02),
@@ -178,6 +179,23 @@ def check_uptake(f, d, stocks):
             assert f[r+"/"+x] == pytest.approx(d[f"B1/fB1{r}{x}"]-uptake, abs=1e-15)
 
 
+def check_b1_debits(f, d):
+    """In a B1-only cell, organic releases must be charged to B1."""
+    for x in "np":
+        uptake = sum(d[f"B1/f{r}B1{x}"] for r in ("R1", "R2", "R3", "RP"))
+        mortality = d["B1/fB1R1"+x]
+        # R2 includes both persistent product and overflow.
+        release = d["B1/fB1R2"+x] + d["B1/fB1R3"+x]
+        expected = uptake - mortality - release - d[B1_EXCHANGE[x]]
+        assert f["B1/"+x] == pytest.approx(expected, rel=1e-13, abs=1e-15)
+
+    nh4 = d[B1_EXCHANGE["n"]] + d["B1/minn"]
+    po4 = d[B1_EXCHANGE["p"]] + d["B1/minp"]
+    assert f["N4n/c"] == pytest.approx(nh4, rel=1e-13, abs=1e-15)
+    assert f["N1p/c"] == pytest.approx(po4, rel=1e-13, abs=1e-15)
+    assert f["TA/c"] == pytest.approx(nh4-po4, rel=1e-13, abs=1e-15)
+
+
 @LAWS
 @pytest.mark.parametrize("substrate", ["R1", "R2", "R3", "mixed", "empty", "inert"])
 def test_uptake(tmp_path, mask, mode, substrate):
@@ -212,6 +230,7 @@ def test_product_and_overflow(tmp_path, mask, mode, alpha, carbon_only):
     cfg = configuration(["B1"], mask=mask, mode=mode, B1=opts)
     f, d = evaluate(cell(tmp_path, cfg))
     check_uptake(f, d, STOCK)
+    check_b1_debits(f, d)
     # Rest respiration is excluded from the persistent yield.
     et = 1 if mask else 1-2**-4
     rest = et*(2/3 if mask else 1)
@@ -240,9 +259,11 @@ def test_partition_default_and_r1_mineralization(tmp_path, mask, mode):
     assert d["B1/fB1R3c"] > 0
     assert d["B1/fB1R2c"]-d["B1/overflow_c"] == pytest.approx(d["B1/fB1R3c"])
     params.update(sR1N1=0.02, sR1N4=0.03)
-    f, _ = evaluate(cell(tmp_path, cfg))
+    f, d = evaluate(cell(tmp_path, cfg))
+    check_b1_debits(f, d)
     for x, k, target in (("n", 0.03, "N4n/c"), ("p", 0.02, "N1p/c")):
         loss = k*STOCK["R1/"+x]
+        assert d["B1/min"+x] == pytest.approx(loss)
         assert f["R1/"+x] == pytest.approx(ref["R1/"+x]-loss)
         assert f[target] == pytest.approx(ref[target]+loss)
         for pool in ("B1", "R2", "R3"):
@@ -265,12 +286,53 @@ def test_denitrifying_5a(tmp_path):
 def test_scarce_b1(tmp_path, mask, mode):
     cfg = configuration(["B1"], mask=mask, mode=mode, B1=dict(alpha_SL=0.5))
     stocks = {"B1/n": 1.e-7, "B1/p": 0.}
-    _, d = evaluate(cell(tmp_path, cfg, stocks=stocks))
+    f, d = evaluate(cell(tmp_path, cfg, stocks=stocks))
+    check_b1_debits(f, d)
     assert d["B1/overflow_c"] > 0
     assert d["B1/overflow_n"] == d["B1/overflow_p"] == 0
     assert d["B1/fB1R2p"] == d["B1/fB1R3p"] == 0
     assert d["B1/fB1R2n"] + d["B1/fB1R3n"] == pytest.approx(stocks["B1/n"]-d["B1/fB1R1n"])
     assert d["B1/fB1R2n"]/d["B1/fB1R3n"] == pytest.approx(PRODUCT["R2"]["n"]/PRODUCT["R3"]["n"])
+
+
+@LAWS
+@pytest.mark.parametrize("limited,n,p,opts", [
+    ("n", 0.01, 0.02, {}),
+    ("p", 0.12, 0.001, {}),
+    # The other element drives carbon overflow. Raise demand for the element
+    # being released to the inorganic pool so its reservation also binds.
+    ("n", 0.18, 0.01, dict(overflow_qn=0.04)),
+    ("p", 0.08, 0.023, dict(overflow_qp=0.005)),
+])
+def test_partial_b1_overflow(tmp_path, mask, mode, limited, n, p, opts):
+    stocks = {**STOCK, "B1/n": n, "B1/p": p}
+    cfg = configuration(["B1"], mask=mask, mode=mode, B1=opts)
+    f, d = evaluate(cell(tmp_path, cfg, stocks=stocks))
+    check_uptake(f, d, stocks)
+    check_b1_debits(f, d)
+    overflow_c = d["B1/overflow_c"]
+    sl = d["B1/fB1R2c"] - overflow_c
+    refractory = d["B1/fB1R3c"]
+    assert min(sl, refractory, overflow_c) > 0
+    for x in "np":
+        # Persistent products have first claim on today's stock after losses.
+        product_sl = sl*PRODUCT["R2"][x]
+        product_r = refractory*PRODUCT["R3"][x]
+        exchange = d[B1_EXCHANGE[x]]
+        mortality = d["B1/fB1R1"+x]
+        assert mortality > 0
+        remaining = stocks["B1/"+x] - mortality - max(0., exchange) - product_sl - product_r
+        demand = overflow_c*opts.get("overflow_q"+x, EXUD[x])
+        if x == limited:
+            assert exchange > 0 if opts else exchange < 0
+            assert 0 < remaining < demand
+            expected = remaining
+        else:
+            assert remaining > demand
+            expected = demand
+        assert d["B1/overflow_"+x] == pytest.approx(expected, rel=1e-13, abs=1e-15)
+        assert d["B1/fB1R2"+x] == pytest.approx(product_sl+expected, rel=1e-13, abs=1e-15)
+        assert d["B1/fB1R3"+x] == pytest.approx(product_r, rel=1e-13, abs=1e-15)
 
 
 @LAWS
@@ -338,7 +400,7 @@ def test_grazer(tmp_path, name, split):
 @pytest.mark.parametrize("docdyn", [True, False])
 @pytest.mark.parametrize("split", [0., 0.35, 1.])
 def test_exudate_split(tmp_path, docdyn, split):
-    # HEAD with dynamic all-R2 excretion isolates dissolved lysis and gross excretion.
+    # Dynamic all-R2 excretion isolates dissolved lysis and gross excretion.
     ref, _ = evaluate(cell(tmp_path, configuration(["P1"], cnp=None, split=0.), BASE))
     assert ref["R2/c"] > 0 and ref["R1/c"] > 0
     cfg = configuration(["P1"], docdyn=docdyn, split=split)
@@ -374,6 +436,35 @@ def test_quota_floor(tmp_path, x, floor, surplus):
     assert f["R2/"+x] == pytest.approx(surplus, abs=1.e-15)
     assert d["P1/exud_cut_"+x] > 0
     assert f["R2/"+x]+d["P1/exud_cut_"+x] == pytest.approx(f["R2/c"]*EXUD[x])
+
+
+@pytest.mark.parametrize("limited,stock", [("n", 0.55), ("p", 0.022)])
+@pytest.mark.parametrize("release", [False, True])
+def test_partial_exudate(tmp_path, limited, stock, release):
+    # With exc_R1=0, baseline R1 and R6 contain only lysis. Suppressing
+    # luxury uptake and increasing rest respiration gives net inorganic loss.
+    opts = dict(snplux=0., srs=0.1) if release else {}
+    stocks = {"P1/"+limited: stock}
+    cfg = configuration(["P1"], split=0., P1=opts)
+    legacy = configuration(["P1"], split=0., P1=opts, cnp=None)
+    ref, _ = evaluate(cell(tmp_path, legacy, BASE, stocks=stocks))
+    f, d = evaluate(cell(tmp_path, cfg, stocks=stocks))
+    for x, inorganic in (("n", ("N3n/c", "N4n/c")), ("p", ("N1p/c",))):
+        demand = ref["R2/c"]*EXUD[x]
+        assert demand > 0
+        if x == limited:
+            floor = cfg["P1"]["parameters"]["q"+x+"lc"]*STOCK["P1/c"]
+            lysis = ref["R1/"+x] + ref["R6/"+x]
+            inorganic_loss = sum(ref[k] for k in inorganic)
+            assert lysis > 0
+            assert inorganic_loss > 0 if release else inorganic_loss < 0
+            expected = stock - floor - lysis - max(0., inorganic_loss)
+            assert 0 < expected < demand
+        else:
+            expected = demand
+        assert f["R2/"+x] == pytest.approx(expected, rel=1e-13, abs=1e-15)
+        assert d["P1/exud_cut_"+x] == pytest.approx(demand-expected, rel=1e-13, abs=1e-15)
+        assert f["P1/"+x] == pytest.approx(ref["P1/"+x]-expected, rel=1e-13, abs=1e-15)
 
 
 def test_dark_lysis(tmp_path):

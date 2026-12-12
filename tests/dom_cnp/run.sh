@@ -17,7 +17,8 @@ build_library() {
 }
 
 mkdir -p "$work/reference"
-git -C "$root" archive "${DOM_BASE_REF:-HEAD}" src | tar -x -C "$work/reference"
+# Use extraction times so switching to an older reference rebuilds the baseline.
+git -C "$root" archive "${DOM_BASE_REF:-${B1_BASE_REF:-HEAD}}" src | tar -xm -C "$work/reference"
 build_library baseline "$work/reference/src"
 build_library cnp "$root/src"
 "$python" -m pytest -p no:cacheprovider -q "$here/test_dom_cnp.py" "$@"
