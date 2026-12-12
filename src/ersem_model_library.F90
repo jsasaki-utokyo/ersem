@@ -42,6 +42,7 @@ module ersem_model_library
    use ersem_nutrient_relaxation
    use ersem_spm_optics
    use ersem_pom_decay       ! jsasaki 2026-03-19: POM hydrolysis + direct oxidation
+   use ersem_pom_gclass
    use ersem_dom_decay       ! jsasaki 2026-03-20: bacteria-independent DOM oxidation
    use ersem_phyto_migration ! jsasaki 2026-11-22: box-ersem PFT redesign: phytoplankton diel vertical migration
    use ersem_phyto_aggregation ! jsasaki 2026-11-28: box-ersem aggregation sinking: shear coagulation transfer P1 <-> P1A
@@ -109,6 +110,8 @@ contains
          case ('nutrient_relaxation');                     allocate(type_ersem_nutrient_relaxation::model)
          case ('spm_optics');                              allocate(type_ersem_spm_optics::model)
          case ('pom_decay');                               allocate(type_ersem_pom_decay::model)  ! jsasaki 2026-03-19
+         case ('pom_hydrolysis');                          allocate(type_ersem_pom_hydrolysis::model)
+         case ('pom_router');                              allocate(type_ersem_pom_router::model)
          case ('dom_decay');                               allocate(type_ersem_dom_decay::model)  ! jsasaki 2026-03-20
          case ('benthic_pom_class_split');                 allocate(type_ersem_benthic_pom_class_split::model)  ! jsasaki 2026-10-07: unification family C wave 2
          !---> jsasaki 2026-11-22: box-ersem PFT redesign: phytoplankton diel vertical migration (phyto_migration.F90)

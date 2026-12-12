@@ -1,0 +1,21 @@
+# Merge into each sinking primary_producer. Remove qxs2..4 for non-siliceous PFTs.
+parameters:
+  ndeposition: 4
+  qxc2: 0.20
+  qxc3: 0.10
+  qxc4: 0.05
+  qxn2: 0.20
+  qxn3: 0.10
+  qxn4: 0.05
+  qxp2: 0.20
+  qxp3: 0.10
+  qxp4: 0.05
+  qxs2: 0.20
+  qxs3: 0.10
+  qxs4: 0.05
+coupling:
+  RP: R6
+  deposition_target1: Q_G1
+  deposition_target2: Q_G2
+  deposition_target3: Q_G3
+  deposition_target4: Q_G4

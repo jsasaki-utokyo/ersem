@@ -1,0 +1,159 @@
+# FABM fragment for the box with a MUSE bed, explicit DOM CNP and no iron.
+# Keep one copy of each existing R1/R2/R3/N5. rm values are illustrative.
+instances:
+  N5:
+    model: ersem/pelagic_base
+    parameters:
+      composition: s
+  R1:
+    model: ersem/pelagic_base
+    parameters:
+      composition: cnp
+  R2:
+    model: ersem/pelagic_base
+    parameters:
+      composition: cnp
+  R3:
+    model: ersem/pelagic_base
+    parameters:
+      composition: cnp
+
+  # Replace legacy states. Only interior writers may target these names.
+  R4:
+    model: ersem/pom_router
+    parameters:
+      composition: cnp
+      f_G1: 0.65
+      f_G2: 0.20
+      f_G3: 0.10
+      f_G4: 0.05
+    coupling:
+      G1: POM_G1
+      G2: POM_G2
+      G3: POM_G3
+      G4: POM_G4
+  R6:
+    model: ersem/pom_router
+    parameters:
+      composition: cnps
+      f_G1: 0.65
+      f_G2: 0.20
+      f_G3: 0.10
+      f_G4: 0.05
+    coupling:
+      G1: POM_G1
+      G2: POM_G2
+      G3: POM_G3
+      G4: POM_G4
+  R8:
+    model: ersem/pom_router
+    parameters:
+      composition: cnps
+      f_G1: 0.65
+      f_G2: 0.20
+      f_G3: 0.10
+      f_G4: 0.05
+    coupling:
+      G1: POM_G1
+      G2: POM_G2
+      G3: POM_G3
+      G4: POM_G4
+
+  POM_G1:
+    model: ersem/pelagic_base
+    parameters:
+      composition: cnps
+      rm: 5.0
+      ndeposition: 1
+    coupling:
+      deposition_target1: Q_G1
+  POM_G2:
+    model: ersem/pelagic_base
+    parameters:
+      composition: cnps
+      rm: 2.0
+      ndeposition: 1
+    coupling:
+      deposition_target1: Q_G2
+  POM_G3:
+    model: ersem/pelagic_base
+    parameters:
+      composition: cnps
+      rm: 1.0
+      ndeposition: 1
+    coupling:
+      deposition_target1: Q_G3
+  POM_G4:
+    model: ersem/pelagic_base
+    parameters:
+      composition: cnps
+      rm: 0.5
+      ndeposition: 1
+    coupling:
+      deposition_target1: Q_G4
+
+  hydrolysis1:
+    model: ersem/pom_hydrolysis
+    parameters:
+      gclass: 1
+      isw_dom_cnp: 1
+      b: 0.0
+    coupling:
+      RP: POM_G1
+      R1: R1
+      R3: R3
+      RPs: POM_G1/s
+      N5s: N5/s
+  hydrolysis2:
+    model: ersem/pom_hydrolysis
+    parameters:
+      gclass: 2
+      isw_dom_cnp: 1
+      b: 0.0
+    coupling:
+      RP: POM_G2
+      R1: R1
+      R3: R3
+      RPs: POM_G2/s
+      N5s: N5/s
+  hydrolysis3:
+    model: ersem/pom_hydrolysis
+    parameters:
+      gclass: 3
+      isw_dom_cnp: 1
+      b: 0.0
+    coupling:
+      RP: POM_G3
+      R1: R1
+      R3: R3
+      RPs: POM_G3/s
+      N5s: N5/s
+  hydrolysis4:
+    model: ersem/pom_hydrolysis
+    parameters:
+      gclass: 4
+      isw_dom_cnp: 1
+      b: 0.0
+    coupling:
+      RP: POM_G4
+      R1: R1
+      R3: R3
+      RPs: POM_G4/s
+      N5s: N5/s
+
+  Q_G1:
+    model: ersem/benthic_base
+    parameters:
+      composition: cnps
+  Q_G2:
+    model: ersem/benthic_base
+    parameters:
+      composition: cnps
+  Q_G3:
+    model: ersem/benthic_base
+    parameters:
+      composition: cnps
+  Q_G4:
+    model: ersem/benthic_base
+    parameters:
+      composition: cnps

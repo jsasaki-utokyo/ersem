@@ -1,0 +1,24 @@
+! Merge into one &box_muse group. Replace old dep_* and res_* lists.
+! DOM CNP example. Retain other dissolved exchanges, including the TA increment.
+&box_muse
+ map_species = 'O2', 'NO3', 'NH4', 'PO4', 'Si', 'H2S', 'DIC', 'TA',
+               'DOC', 'DON', 'DOP', 'DOCSL', 'DONSL', 'DOPSL', 'DOCR', 'DONR', 'DOPR'
+ map_water = 'O2_o', 'N3_n', 'N4_n', 'N1_p', 'N5_s', 'pel_sulfur_H2S', 'O3_c', 'O3_TA',
+             'R1_c', 'R1_n', 'R1_p', 'R2_c', 'R2_n', 'R2_p', 'R3_c', 'R3_n', 'R3_p'
+ map_delta(8) = 'O3_bioalk'
+ map_scale = 8*1, 0.083257014403463503, 1, 1, 0.083257014403463503, 1, 1,
+             0.083257014403463503, 1, 1
+ dep_pool = 'Q_G1_c', 'Q_G1_n', 'Q_G1_p', 'Q_G1_s',
+            'Q_G2_c', 'Q_G2_n', 'Q_G2_p', 'Q_G2_s',
+            'Q_G3_c', 'Q_G3_n', 'Q_G3_p', 'Q_G3_s',
+            'Q_G4_c', 'Q_G4_n', 'Q_G4_p', 'Q_G4_s'
+ dep_scale = 0.083257014403463503, 1, 1, 1, 0.083257014403463503, 1, 1, 1,
+             0.083257014403463503, 1, 1, 1, 0.083257014403463503, 1, 1, 1
+ dep_species(1,1:16) = 'OMf', 'ONf', 'OPf', 'bSi', 'OMm', 'ONm', 'OPm', 'bSi',
+                       'OMs', 'ONs', 'OPs', 'bSi', 'OMr', 'ONr', 'OPr', 'bSi'
+ dep_fraction(1,1:16) = 16*1
+ ! Preserve fresh-solid resuspension if enabled. bSi has no class in MUSE.
+ res_species = 'OMf', 'ONf', 'OPf', 'bSi'
+ res_water = 'POM_G1_c', 'POM_G1_n', 'POM_G1_p', 'POM_G1_s'
+ res_scale = 12.011, 1, 1, 1
+/
