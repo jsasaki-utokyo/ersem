@@ -94,6 +94,7 @@ module ersem_primary_producer
       real(rk) :: KsN, KsP
       real(rk) :: ctmi_a, ctmi_b   ! precomputed polynomial CTMI coefficients
       real(rk) :: pe_RP_lysis  ! minimum POM fraction of lysis products (jsasaki 2026-03-03)
+      real(rk) :: exc_R1       ! fraction of excreted carbon sent to R1 under docdyn
       logical :: use_Si, calcify, docdyn, cenh
 
       ! ledger counters (isw_ledger = 1 only; nippon-steel docs/119 FC1)
@@ -271,6 +272,14 @@ contains
       call self%get_parameter(self%phim,  'phim', 'mg Chl/mg C','maximum effective chlorophyll to carbon photosynthesis ratio')
       call self%get_parameter(self%Limnut,'Limnut','',          'nitrogen-phosphorus colimitation formulation (0: geometric mean, 1: minimum, 2: harmonic mean)',minimum=0,maximum=2)
       call self%get_parameter(self%docdyn,'docdyn','','use dynamic ratio of labile to semi-labile DOM production', default=.false.)
+      call self%get_parameter(self%exc_R1, 'exc_R1', '-', &
+         'labile fraction of excreted carbon under docdyn', default=0._rk, &
+         minimum=0._rk, maximum=1._rk)
+      ! NaN passes the parameter reader's bounds checks.
+      if (.not.(self%exc_R1 >= 0._rk .and. self%exc_R1 <= 1._rk)) &
+         call self%fatal_error('initialize', 'exc_R1 must be in [0,1]')
+      if (.not.self%docdyn .and. self%exc_R1 /= 0._rk) &
+         call self%fatal_error('initialize', 'nonzero exc_R1 requires docdyn=true')
       if (.not.self%docdyn) call self%get_parameter(self%R1R2,'R1R2','-','labile fraction of produced dissolved organic carbon')
       call self%get_parameter(self%uB1c_O2,'uB1c_O2','mmol O_2/mg C','oxygen produced per unit of carbon fixed')
       call self%get_parameter(self%urB1_O2,'urB1_O2','mmol O_2/mg C','oxygen consumed per unit of carbon respired')
@@ -845,10 +854,15 @@ contains
          fPIRPc = sPIRP*cP
 
          if (self%docdyn) then
-            ! Lysis produces labile DOM, excretion produces semi-labile DOM.
+            ! Keep total producer loss independent of the excretion split.
             fPIR1c = (1._rk-pe_RP)*sdo*cP
             fPIR2c = (seo + sea)*cP
             fPIRDc = fPIR1c+fPIR2c
+            ! Excretion carries only carbon. R1 nitrogen and phosphorus come from lysis.
+            if (self%exc_R1 > 0._rk) then
+               fPIR1c = fPIR1c + self%exc_R1*fPIR2c
+               fPIR2c = (1._rk-self%exc_R1)*fPIR2c
+            end if
          else
             ! Fixed ratio between production of labile and semi-labile DOM.
             fPIRDc = (1._rk-pe_RP)*sdo*cP + (seo + sea)*cP
