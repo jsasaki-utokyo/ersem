@@ -91,10 +91,20 @@ def configuration(active=ALL, cnp=1, mask=0, mode=0, docdyn=True, split=0.25,
     return instances
 
 
-def cell(tmp_path, instances, lib=LIB, light=50, stocks=None):
+def set_legacy_egestion(model):
+    # Older reference builds predate the switch. Setting a parameter rebuilds
+    # the PyFABM configuration, so collect the names before changing values.
+    keys = [p.name for p in model.parameters if p.name.endswith("/isw_egest_quota")]
+    for key in keys:
+        model.parameters[key].value = 0
+
+
+def cell(tmp_path, instances, lib=LIB, light=50, stocks=None, legacy_egestion=False):
     path = tmp_path / "fabm.yaml"
     path.write_text(yaml.safe_dump(dict(instances=instances)))
     model = pyfabm.Model(str(path), libname=lib)
+    if legacy_egestion:
+        set_legacy_egestion(model)
     forcing = dict(temperature=20, fractional_saturation_of_oxygen=0.15,
                    downwelling_photosynthetic_radiative_flux=light)
     for dep in model.dependencies:
@@ -146,7 +156,7 @@ def test_legacy_bytes(tmp_path, mask, mode, docdyn, split, light):
     def snapshot(lib, cnp):
         cfg = configuration(cnp=cnp, mask=mask, mode=mode, docdyn=docdyn, split=split,
                             denit=mask == mode == 0)
-        f, d = rates(cell(tmp_path, cfg, lib, light))
+        f, d = rates(cell(tmp_path, cfg, lib, light, legacy_egestion=True))
         return [(k, np.float64(v).tobytes()) for k, v in (*f.items(), *d.items())]
 
     reference = snapshot(BASE, None)

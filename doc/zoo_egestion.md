@@ -1,19 +1,24 @@
 # Nutrient limits on zooplankton egestion
 
-Set `isw_egest_quota: 1` under **parameters of each feeding instance** to
-enable the correction. Omission and `0` select the legacy calculation.
-The switch accepts only 0 and 1. Merge this example into existing entries.
+By owner decision, **`1` has been the default for `isw_egest_quota` since
+2026-12-13** for both microzooplankton and mesozooplankton. This correctness
+fix limits feeding losses of N and P to intake. Omitting the key selects the
+corrected law, just like setting it to `1`. The switch accepts only 0 and 1.
+
+To reproduce pre-2026-12-13 results that used the old default, explicitly
+set `isw_egest_quota: 0` under **parameters of each feeding instance**.
+Merge this example into existing entries.
 
 ```yaml
 instances:
   Z6:
     model: ersem/microzooplankton
     parameters:
-      isw_egest_quota: 1
+      isw_egest_quota: 0
   Z4:
     model: ersem/mesozooplankton
     parameters:
-      isw_egest_quota: 1
+      isw_egest_quota: 0
 ```
 
 Set the same key on Z5 if present. No new couplings or diagnostics are needed.
@@ -122,18 +127,23 @@ losses. No state repair, clipping or timestep change is applied.
 ## Verification
 
 Run from the repository root with sibling FABM (tested at `ad26589`).
-The runner archives the baseline, builds two serial PyFABM libraries with
-ifx and bounds checking under `tests/zoo_egestion/build/`, and runs pytest.
+The runner builds PyFABM libraries serially under `tests/zoo_egestion/build/`
+and runs pytest. Debug builds use ifx with bounds checking. Release builds
+use mpiifx with the box host's vectorized depth dimension.
 
 ```bash
 module load BaseCPU netcdf-fortran hdf5
 PYTHON=/octfs/work/G16445/v61021/miniforge3/envs/xfvcom/bin/python tests/zoo_egestion/run.sh
 ```
 
-The byte comparison covers all interior source rates and saved grazer
-diagnostics with the key omitted and explicitly zero. The corrected tests
-check daily fluxes, C/N/P closure including DIC and implicit Z4 nutrients,
-and 12 successive 10 s steps without repair. Cases include single-element
+With explicit `0` on the current build, the tests compare all interior source
+rates and saved grazer diagnostics against 8600b1a byte for byte. The Release
+tests compare tendencies and states over 24 steps, checking explicit `0`
+against 8600b1a and the omitted key against explicit `1`.
+
+The flux tests check the corrected law with the key omitted and with explicit
+`1`. Other tests check C/N/P closure including DIC and implicit Z4 nutrients
+and run 12 successive 10 s steps without repair. Cases include single-element
 shortages, mixed prey, self-grazing, detritus, rich diets, no food, no
 background, zero assimilation, both DOM routes and overwintering.
 Fault tests swap R1 and R2 nutrient links. Total mass still closes, so the

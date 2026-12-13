@@ -73,7 +73,7 @@ def fluxes(m):
 @pytest.mark.parametrize("mode", [0, 1])
 def test_legacy_bytes(tmp_path, cnp, mode):
     def snapshot(lib):
-        m = dom.cell(tmp_path, dom.configuration(cnp=cnp, mode=mode), lib)
+        m = dom.cell(tmp_path, dom.configuration(cnp=cnp, mode=mode), lib, legacy_egestion=True)
         f, d = dom.rates(m)
         return ([(k, np.float64(v).tobytes()) for k, v in (*f.items(), *d.items())],
                 m.get_vertical_movement().tobytes())
@@ -85,6 +85,7 @@ def test_legacy_bytes(tmp_path, cnp, mode):
 def test_existing_yaml_bytes(path):
     def snapshot(lib):
         m = pyfabm.Model(str(path), libname=lib)
+        dom.set_legacy_egestion(m)
         forcing = dict(longitude=-4.15, latitude=50.25, number_of_days_since_start_of_the_year=0.,
                        temperature=10., wind_speed=1., surface_downwelling_shortwave_flux=50.,
                        practical_salinity=35., pressure=10., density=1035.,

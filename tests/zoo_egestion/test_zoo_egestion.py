@@ -129,14 +129,12 @@ def test_legacy_bytes(tmp_path, zoo, stock, food, mixed, dom):
         f, d = rates(m, zoo)
         return [(k, np.float64(v).tobytes()) for k, v in (*f.items(), *d.items())]
 
-    reference = snapshot(BASE, None)
-    assert snapshot(LIB, None) == reference
-    assert snapshot(LIB, 0) == reference
+    assert snapshot(LIB, 0) == snapshot(BASE, None)
     assert snapshot(LIB, 1) == snapshot(str(BUILD / "previous"), 1)
 
 
 @pytest.mark.parametrize("reference,ref_switch,lib,switch,shape", [
-    ("release_baseline", None, "release_zoo", None, (1, 1)),
+    ("release_zoo", 1, "release_zoo", None, (1, 1)),
     ("release_baseline", None, "release_zoo", 0, (1, 1)),
     ("previous", 1, "zoo", 1, ()),
 ], ids=["release-default", "release-zero", "debug-one"])
@@ -198,11 +196,12 @@ def test_boundary(tmp_path, zoo, stock, food, dom):
 
 
 @BOTH
+@pytest.mark.parametrize("switch", [None, 1], ids=["default", "explicit-one"])
 @pytest.mark.parametrize("food,mixed,stock", [
     (POOR, False, EMPTY), (POOR, False, TINY), (POOR, True, (.001, 2.e-5, 1.e-6)),
     (RICH, True, (8., .13, .008)), ((0., 0., 0.), False, (8., .13, .008))])
-def test_flux_law(tmp_path, zoo, food, mixed, stock):
-    f, d = rates(cell(tmp_path, zoo, food=food, mixed=mixed, stock=stock), zoo)
+def test_flux_law(tmp_path, zoo, food, mixed, stock, switch):
+    f, d = rates(cell(tmp_path, zoo, switch=switch, food=food, mixed=mixed, stock=stock), zoo)
     budget(f, zoo)
     check_routes(f, d, 1)
     if mixed:

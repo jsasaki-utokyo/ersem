@@ -105,7 +105,7 @@ contains
       call self%get_parameter(pu_ea,       'pu_ea',  '-',          'fraction of unassimilated prey that is excreted (not respired)')
       call self%get_parameter(pu_eaR,      'pu_eaR', '-',          'fraction of unassimilated detritus that is excreted (not respired)')
       call self%get_parameter(self%isw_egest_quota, 'isw_egest_quota', '-', &
-         'limit feeding losses of N and P to intake', default=0, minimum=0, maximum=1)
+         'limit feeding losses of N and P to intake', default=1, minimum=0, maximum=1)
       call self%get_parameter(self%pe_R1,  'pe_R1',  '-',          'dissolved fraction of excreted/dying matter')
       call self%get_parameter(self%srs,    'srs',    '1/d',        'specific rest respiration at reference temperature')
       call self%get_parameter(self%sd,     'sd',     '1/d',        'basal mortality')
